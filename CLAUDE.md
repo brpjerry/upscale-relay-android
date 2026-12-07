@@ -280,8 +280,9 @@ release.yml` builds and publishes the signed APK with those notes.
   `MPV_EVENT_SEEK` (250 ms cap) before falling back to a relay-protocol seek.
   `CachedSeekCoordinator` maintains a seek floor across back-to-back seeks
   while `time-pos` is still stale, holds `seekTargetSeconds` until the seek
-  lands, and refreshes UI position and `buffer_report` immediately on landing
-  so server backpressure wakes without waiting for the 1 s metrics tick.
+  lands, resets the stall watchdog window on acceptance, and refreshes UI
+  position and the buffer snapshot the reporter sends next (≤500 ms) on landing
+  instead of waiting for the 1 s metrics tick.
 - **A playback setting reaches the stream only through
   `applyStreamSettings`, once nothing is opening.** Model, quality, fit,
   resize algorithm, "Use 10 bit video" and the 4K passthrough option can

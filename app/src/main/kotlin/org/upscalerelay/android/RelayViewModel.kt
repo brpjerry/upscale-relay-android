@@ -2146,6 +2146,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (!bypassCache && currentController.failure.value == null) {
                 if (playerEngine.seekCachedForward(targetSeconds)) {
+                    // A cached seek near the tail can drain mpv's cache after a
+                    // long backpressure idle; restart the stall window so the
+                    // server has the full timeout to resume sending.
+                    lastReceiveChangeAt = SystemClock.elapsedRealtime()
                     AppLog.i(TAG, "seek to %.1fs (cached)".format(targetSeconds))
                     mutableUi.update { it.copy(seeking = false) }
                     return@launch
@@ -3346,9 +3350,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Publishes mpv's landed position and updated buffer level immediately once
-     * an in-cache forward seek finishes decoding, instead of waiting up to a
-     * second for the next periodic metrics tick.
+     * Publishes mpv's landed position and updates the buffer snapshot that the
+     * 500 ms reporter sends next once an in-cache forward seek finishes
+     * decoding, instead of waiting up to a second for the periodic metrics tick.
      */
     private fun refreshAfterCachedSeek() {
         val state = mutableUi.value

@@ -324,16 +324,6 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         if (initialized && !closed) MPVLib.setPropertyDouble("time-pos", seconds.coerceAtLeast(0.0))
     }
 
-    /** Whether [targetSeconds] can be sought forward inside mpv's active relay demuxer cache. */
-    fun canCachedForwardSeek(targetSeconds: Double): Boolean = synchronized(lock) {
-        cachedSeek.canSeekLocked(
-            targetSeconds = targetSeconds,
-            streamEligible = isCachedSeekEligibleLocked(),
-            observedTimePos = observedTimePos,
-            cacheState = demuxerCacheState,
-        )
-    }
-
     /** True while an in-cache forward seek is awaiting confirmation or still landing. */
     fun isCachedSeekPending(): Boolean = synchronized(lock) {
         cachedSeek.isPendingLocked(metrics.seeking, observedTimePos)
@@ -1228,18 +1218,6 @@ data class MpvMetrics(
     val videoPrimaries: String = "",
     val videoSignalPeak: Double = 0.0,
 )
-
-/**
- * demuxer-cache-state's forward bytes and cached duration, from the JSON mpv
- * prints the node as; null when either is missing (no cache, or mpv has not
- * measured a duration yet).
- */
-internal fun parseCacheState(json: String): Pair<Long, Long>? {
-    val parsed = parseDemuxerCacheState(json) ?: return null
-    val bytes = parsed.forwardBytes ?: return null
-    val millis = parsed.cacheDurationMillis ?: return null
-    return bytes to millis
-}
 
 /** The picture's description cleared, as before the first frame of a stream. */
 internal fun MpvMetrics.withoutVideoParams(): MpvMetrics = copy(

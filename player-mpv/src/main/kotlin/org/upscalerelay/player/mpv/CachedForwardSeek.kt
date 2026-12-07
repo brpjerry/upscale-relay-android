@@ -345,18 +345,12 @@ internal class CachedSeekCoordinator(
         }
     }
 
-    private fun effectiveCurrentLocked(observedTimePos: Double?): Double? {
-        var current = observedTimePos?.takeIf { it.isFinite() }
-        floor?.let { f ->
-            current = if (current != null) maxOf(current!!, f) else f
-        }
-        if (dispatched) {
-            pendingTarget?.let { p ->
-                current = if (current != null) maxOf(current!!, p) else p
-            }
-        }
-        return current
-    }
+    private fun effectiveCurrentLocked(observedTimePos: Double?): Double? =
+        listOfNotNull(
+            observedTimePos?.takeIf { it.isFinite() },
+            floor,
+            pendingTarget.takeIf { dispatched },
+        ).maxOrNull()
 
     private fun expireStaleDispatchedLocked() {
         val pending = waiter ?: return
