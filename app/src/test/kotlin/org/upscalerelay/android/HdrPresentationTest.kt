@@ -153,4 +153,57 @@ class HdrPresentationTest {
         assertEquals("PQ to 540 nits", VideoOutput.Pq(540.0).describe())
         assertEquals("PQ", VideoOutput.Pq(null).describe())
     }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `cached seeks bypass the cache only on explicit reloads, transfer changes, or stale HDR presentation`() {
+        val sdrSession = epoch(bt709)
+        val hdrSession = epoch(pq, madeFor("pq"))
+        val unmappedHdr = epoch(pq)
+
+        // Normal forward seek keeps cache for SDR and matching HDR epochs.
+        assertFalse(seekRequiresEpochReload(true, DisplayTarget.SDR, DisplayTarget.SDR, sdrSession, VideoOutput.Sdr))
+        assertFalse(seekRequiresEpochReload(true, pq540, pq540, hdrSession, VideoOutput.Pq(540.0)))
+        assertFalse(seekRequiresEpochReload(true, null, DisplayTarget.SDR, sdrSession, VideoOutput.Sdr))
+
+        // Explicit allowCache = false (HDR reload, drift resync) always reloads the epoch.
+        assertTrue(seekRequiresEpochReload(false, DisplayTarget.SDR, DisplayTarget.SDR, sdrSession, VideoOutput.Sdr))
+
+        // Same transfer with only luminance differences keeps cache when presentation is not stale.
+        assertFalse(
+            seekRequiresEpochReload(
+                allowCache = true,
+                sessionDisplayTarget = DisplayTarget("sdr", sdrWhiteNits = 80.0),
+                requestedDisplayTarget = DisplayTarget("sdr", sdrWhiteNits = 120.0),
+                session = sdrSession,
+                requestedOutput = VideoOutput.Sdr,
+            ),
+        )
+        assertFalse(
+            seekRequiresEpochReload(
+                allowCache = true,
+                sessionDisplayTarget = DisplayTarget("pq", peakNits = 540.0),
+                requestedDisplayTarget = DisplayTarget("pq", peakNits = 1000.0),
+                session = sdrSession,
+                requestedOutput = VideoOutput.Sdr,
+            ),
+        )
+
+        // Transfer change bypasses cache so the server remaps.
+        assertTrue(seekRequiresEpochReload(true, DisplayTarget.SDR, pq540, sdrSession, VideoOutput.Sdr))
+        assertTrue(seekRequiresEpochReload(true, pq540, DisplayTarget.SDR, hdrSession, VideoOutput.Pq(540.0)))
+
+        // Unmapped HDR session whose requested mpv output went stale (e.g. hdrOutput toggled off or peak changed)
+        // bypasses cache so mpv switches VideoOutput on reload.
+        assertTrue(seekRequiresEpochReload(true, null, DisplayTarget.SDR, unmappedHdr, VideoOutput.Pq(540.0)))
+        assertTrue(
+            seekRequiresEpochReload(
+                allowCache = true,
+                sessionDisplayTarget = pq540,
+                requestedDisplayTarget = DisplayTarget("pq", peakNits = 1000.0),
+                session = hdrSession,
+                requestedOutput = VideoOutput.Pq(540.0),
+            ),
+        )
+    }
 }

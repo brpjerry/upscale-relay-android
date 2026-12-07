@@ -267,10 +267,21 @@ release.yml` builds and publishes the signed APK with those notes.
 - **Read where the user is with `RelayUiState.userPositionSeconds()`**, never
   `mpvMetrics.positionSeconds`, for anything that moves relative to it or
   resumes from it (skips, chapter steps, reconnect, settings restart, the
-  hand-over to the original). Every seek reloads the stream, and from the
+  hand-over to the original). A relay seek reloads the stream, and from the
   reload until the new epoch plays mpv's reported position is the stale old
   one and then zero. Reading it turned a second "back 1:25" into a jump to
   0:00. Only end-of-file checks want mpv's real position.
+- **Forward seeks inside mpv's demuxer cache keep the current relay epoch.**
+  When a seek target lies strictly ahead of playback inside mpv's reported
+  `demuxer-cache-state` `seekable-ranges` (and neither `allowCache = false`
+  nor a display-transfer / HDR-presentation change nor a smaller PiP HDR relay
+  requires a new epoch), `MpvPlayerEngine.seekCachedForward` issues
+  `seek <target> absolute+exact` directly and confirms acceptance via
+  `MPV_EVENT_SEEK` (250 ms cap) before falling back to a relay-protocol seek.
+  `CachedSeekCoordinator` maintains a seek floor across back-to-back seeks
+  while `time-pos` is still stale, holds `seekTargetSeconds` until the seek
+  lands, and refreshes UI position and `buffer_report` immediately on landing
+  so server backpressure wakes without waiting for the 1 s metrics tick.
 - **A playback setting reaches the stream only through
   `applyStreamSettings`, once nothing is opening.** Model, quality, fit,
   resize algorithm, "Use 10 bit video" and the 4K passthrough option can

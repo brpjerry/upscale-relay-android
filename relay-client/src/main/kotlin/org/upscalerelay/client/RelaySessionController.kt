@@ -109,7 +109,12 @@ class RelaySessionController internal constructor(
     private var requestedAuxAttachments: String? = null
 
     /** The display this session's epochs are mapped for (§3.6); null when it negotiated none. */
+    @Volatile
     private var negotiatedDisplayTarget: DisplayTarget? = null
+
+    /** The display target negotiated for the active session's current epoch, or null if none. */
+    val displayTarget: DisplayTarget?
+        get() = negotiatedDisplayTarget
 
     /** The display named in hello, named again by a resume's hello. */
     @Volatile

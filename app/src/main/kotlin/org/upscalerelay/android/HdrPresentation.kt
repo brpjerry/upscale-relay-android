@@ -90,6 +90,35 @@ internal fun hdrPresentationStale(target: DisplayTarget, epoch: SessionInfo, req
     return videoOutputFor(target, epoch) != requested
 }
 
+/**
+ * Whether a relay seek must bypass mpv's demuxer cache and open a new server
+ * epoch instead of seeking in cache:
+ *
+ * - [allowCache] is false (explicit epoch reloads such as HDR presentation
+ *   switches or A/V drift resyncs).
+ * - The session negotiated a display target whose transfer differs from
+ *   [requestedDisplayTarget] (PROTOCOL.md §3.6; luminance-only changes with
+ *   the same transfer do not remap on the server).
+ * - An HDR source's active epoch no longer fits the display or requested mpv
+ *   output ([hdrPresentationStale]).
+ */
+internal fun seekRequiresEpochReload(
+    allowCache: Boolean,
+    sessionDisplayTarget: DisplayTarget?,
+    requestedDisplayTarget: DisplayTarget,
+    session: SessionInfo,
+    requestedOutput: VideoOutput,
+): Boolean {
+    if (!allowCache) return true
+    if (sessionDisplayTarget != null && requestedDisplayTarget.transfer != sessionDisplayTarget.transfer) {
+        return true
+    }
+    if (session.hdrSource && hdrPresentationStale(requestedDisplayTarget, session, requestedOutput)) {
+        return true
+    }
+    return false
+}
+
 /** For logs and diagnostics: "SDR", "PQ to 540 nits". */
 internal fun VideoOutput.describe(): String = when (this) {
     VideoOutput.Sdr -> "SDR"

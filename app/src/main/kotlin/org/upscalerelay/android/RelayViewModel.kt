@@ -344,6 +344,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // mpv lines already reach logcat inside the engine.
             AppLog.fileOnly(if (level <= 20) 'E' else if (level <= 30) 'W' else 'I', "mpv", line)
         }
+        playerEngine.cachedSeekCompletedListener = ::refreshAfterCachedSeek
         viewModelScope.launch(actionErrors) {
             try {
                 withContext(Dispatchers.IO) { playerEngine.initialize() }
@@ -2094,14 +2095,14 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun commitSeek() {
-        mutableUi.value.seekPreviewSeconds?.let(::seekTo)
+        mutableUi.value.seekPreviewSeconds?.let { seekTo(it) }
     }
 
     fun cancelSeekPreview() {
         mutableUi.value = mutableUi.value.copy(seekPreviewSeconds = null)
     }
 
-    fun seekTo(seconds: Double) {
+    fun seekTo(seconds: Double, allowCache: Boolean = true) {
         if (!seconds.isFinite() || mutableUi.value.busy || closingJob?.isActive == true) return
         val prior = seekJob
         seekJob = viewModelScope.launch(actionErrors) {
@@ -2111,26 +2112,58 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 val target = seconds.coerceIn(0.0, duration.takeIf { it > 0 } ?: Double.MAX_VALUE)
                 playerEngine.seekDirect(target)
                 seekTargetSetAt = SystemClock.elapsedRealtime()
-                mutableUi.value = mutableUi.value.copy(
-                    seekPreviewSeconds = null,
-                    seekTargetSeconds = target,
-                )
+                mutableUi.update {
+                    it.copy(
+                        seekPreviewSeconds = null,
+                        seekTargetSeconds = target,
+                    )
+                }
                 return@launch
             }
             val currentController = controller ?: return@launch
-            val session = mutableUi.value.session ?: return@launch
+            val state = mutableUi.value
+            val session = state.session ?: return@launch
             val timeBase = session.timeBase ?: run {
-                mutableUi.value = mutableUi.value.copy(error = "Server did not provide the source time base.")
+                mutableUi.update { it.copy(error = "Server did not provide the source time base.") }
                 return@launch
             }
             val targetSeconds = seconds.coerceIn(0.0, session.durationSeconds ?: Double.MAX_VALUE)
             val targetPts = (targetSeconds / timeBase.value).roundToLong()
-            seekTargetSetAt = SystemClock.elapsedRealtime()
-            mutableUi.value = mutableUi.value.copy(
-                seeking = true,
-                seekPreviewSeconds = null,
-                seekTargetSeconds = targetSeconds,
+            val requestedTarget = displayTarget(state)
+            val bypassCache = seekRequiresEpochReload(
+                allowCache = allowCache,
+                sessionDisplayTarget = currentController.displayTarget,
+                requestedDisplayTarget = requestedTarget,
+                session = session,
+                requestedOutput = playerEngine.requestedOutput(),
             )
+            seekTargetSetAt = SystemClock.elapsedRealtime()
+            mutableUi.update {
+                it.copy(
+                    seekPreviewSeconds = null,
+                    seekTargetSeconds = targetSeconds,
+                )
+            }
+            if (!bypassCache && currentController.failure.value == null) {
+                if (playerEngine.seekCachedForward(targetSeconds)) {
+                    AppLog.i(TAG, "seek to %.1fs (cached)".format(targetSeconds))
+                    mutableUi.update { it.copy(seeking = false) }
+                    return@launch
+                }
+                val latest = mutableUi.value
+                if (closingJob?.isActive == true || latest.directLocalFallback || latest.busy ||
+                    controller !== currentController || latest.session !== session
+                ) {
+                    return@launch
+                }
+            }
+            mutableUi.update {
+                it.copy(
+                    seeking = true,
+                    seekPreviewSeconds = null,
+                    seekTargetSeconds = targetSeconds,
+                )
+            }
             AppLog.i(TAG, "seek to %.1fs".format(targetSeconds))
             try {
                 currentController.expectPlayerReload()
@@ -2141,17 +2174,19 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 // Never pass start=: absolute Matroska PTS remain authoritative.
                 delay(150)
                 loadRelayEndpoint(endpoint)
-                mutableUi.value = mutableUi.value.copy(
-                    endpoint = endpoint.localUrl,
-                    session = endpoint.session,
-                    seeking = false,
-                )
+                mutableUi.update {
+                    it.copy(
+                        endpoint = endpoint.localUrl,
+                        session = endpoint.session,
+                        seeking = false,
+                    )
+                }
             } catch (timeout: TimeoutCancellationException) {
-                mutableUi.value = mutableUi.value.copy(seeking = false, error = timeout.message)
+                mutableUi.update { it.copy(seeking = false, error = timeout.message) }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Throwable) {
-                mutableUi.value = mutableUi.value.copy(seeking = false, error = error.message)
+                mutableUi.update { it.copy(seeking = false, error = error.message) }
             }
         }
     }
@@ -3138,7 +3173,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             "display now calls for ${target.transfer} (${playerEngine.requestedOutput().describe()} asked for, epoch made for " +
                 "${session.downlinkMapping?.transfer ?: "any display"}): reloading at %.1fs".format(position),
         )
-        seekTo(position)
+        seekTo(position, allowCache = false)
     }
 
     /**
@@ -3162,7 +3197,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private fun maybeSaveProgress(mpv: MpvMetrics) {
         val origin = activeOrigin ?: return
         val state = mutableUi.value
-        if (state.playingPath == null || state.seeking) return
+        if (state.playingPath == null || state.seeking || mpv.seeking || playerEngine.isCachedSeekPending()) return
         if (reconnectJob?.isActive == true || restartJob?.isActive == true) return
         // During a file advance activeOrigin is the next file while mpv still
         // reports the one being left.
@@ -3311,6 +3346,29 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Publishes mpv's landed position and updated buffer level immediately once
+     * an in-cache forward seek finishes decoding, instead of waiting up to a
+     * second for the next periodic metrics tick.
+     */
+    private fun refreshAfterCachedSeek() {
+        val state = mutableUi.value
+        if (state.playingPath == null || state.directLocalFallback || closingJob?.isActive == true) return
+        val metrics = playerEngine.snapshot()
+        controller?.updatePlayerBuffer(
+            PlayerBufferSnapshot(
+                metrics.cacheDurationMillis,
+                metrics.bitrateBitsPerSecond,
+                bufferTargetMillis = cacheTargetMillis(
+                    state.cacheMib, metrics.cacheForwardBytes, metrics.cacheStateDurationMillis,
+                ),
+            ),
+        )
+        mutableUi.update { it.copy(mpvMetrics = metrics) }
+        releaseSeekTargetIfCaughtUp(metrics)
+        updateMediaSession(metrics)
+    }
+
+    /**
      * Hands the seek bar back to mpv once its reported position has caught up
      * with the committed seek target (or the reload clearly went elsewhere).
      */
@@ -3318,6 +3376,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val target = mutableUi.value.seekTargetSeconds ?: return
         if (mutableUi.value.seeking || seekJob?.isActive == true) return
         val caughtUp = mutableUi.value.playerState == MpvPlaybackState.PLAYING &&
+            !mpv.seeking &&
+            !playerEngine.isCachedSeekPending() &&
             kotlin.math.abs(mpv.positionSeconds - target) < SEEK_TARGET_SNAP_SECONDS
         val expired = SystemClock.elapsedRealtime() - seekTargetSetAt > SEEK_TARGET_TIMEOUT_MILLIS
         if (caughtUp || (expired && controller?.seekProgressIdleMillis() == null)) {
@@ -3391,6 +3451,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             steadyState && !state.paused && !state.directLocalFallback &&
             state.reconnecting == null && reconnectJob?.isActive != true && !resuming &&
             restartJob?.isActive != true && seekJob?.isActive != true &&
+            !mpv.seeking && !playerEngine.isCachedSeekPending() &&
             mpv.audioPtsSeconds > 0.0 && mpv.positionSeconds > 0.0 &&
             now - lastDriftResyncAt > DRIFT_RESYNC_COOLDOWN_MILLIS
         ) {
@@ -3398,7 +3459,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             if (error >= DRIFT_RESYNC_MIN_SECONDS) {
                 lastDriftResyncAt = now
                 AppLog.i(TAG, "resyncing playback: %.1fs A/V error".format(error))
-                seekTo(mpv.audioPtsSeconds)
+                seekTo(mpv.audioPtsSeconds, allowCache = false)
             }
         }
 
@@ -3622,6 +3683,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        playerEngine.cachedSeekCompletedListener = null
         stopSystemMediaIntegration()
         PlaybackBridge.controls = null
         ProcessLifecycleOwner.get().lifecycle.removeObserver(lifecycleObserver)
