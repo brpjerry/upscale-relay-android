@@ -45,6 +45,15 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     private var pendingRelayMode: RelayAuxMode? = null
     /** True from the attach being dispatched until its commands have run. */
     private var attachInFlight = false
+    /** True while the active load is a relay loopback epoch (not direct local). */
+    private var activeRelayLoad = false
+    /** True once the current relay epoch's initial pause hold has been released. */
+    private var epochReleased = false
+    /** Last finite `time-pos` observed for the current stream; null before the first report. */
+    private var observedTimePos: Double? = null
+    /** Latest `demuxer-cache-state` node reported for the current stream. */
+    private var demuxerCacheState: DemuxerCacheState? = null
+    private val cachedSeek = CachedSeekCoordinator(lock = lock)
     /** Bumped by every load/stop so a late attach cannot target a retired one. */
     private var loadGeneration = 0L
     private var nativeGeneration = -1L
@@ -110,6 +119,14 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
      */
     @Volatile
     var pictureListener: (() -> Unit)? = null
+
+    /**
+     * Called on the main thread once a cached forward seek finishes landing
+     * within the active epoch, so the app can publish the new position and
+     * updated buffer level without waiting for the next periodic metrics tick.
+     */
+    @Volatile
+    var cachedSeekCompletedListener: (() -> Unit)? = null
 
     /** Blocking: callers initialize on IO while the preceding owner retires. */
     fun initialize() {
@@ -196,6 +213,9 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
             return
         }
         loadGeneration += 1
+        epochReleased = false
+        activeRelayLoad = false
+        cachedSeek.cancelLocked()
         pendingLoad = load
         if (attachedSurface != null) mainHandler.post { outputRequestListener?.invoke() }
     }
@@ -269,6 +289,8 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
             pendingExternalMedia = null
             pendingRelayMode = null
             attachInFlight = false
+            activeRelayLoad = false
+            epochReleased = false
             loadGeneration += 1
             resetStreamMetricsLocked()
             commands.execute { MPVLib.command(arrayOf("stop")) }
@@ -301,6 +323,62 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     fun seekDirect(seconds: Double) = synchronized(lock) {
         if (initialized && !closed) MPVLib.setPropertyDouble("time-pos", seconds.coerceAtLeast(0.0))
     }
+
+    /** True while an in-cache forward seek is awaiting confirmation or still landing. */
+    fun isCachedSeekPending(): Boolean = synchronized(lock) {
+        cachedSeek.isPendingLocked(metrics.seeking, observedTimePos)
+    }
+
+    /**
+     * Seeks forward inside mpv's demuxer cache without retiring the active
+     * relay epoch. Returns `true` once mpv confirms the seek (`MPV_EVENT_SEEK`),
+     * or `false` to fall back to a relay-protocol seek.
+     */
+    suspend fun seekCachedForward(targetSeconds: Double): Boolean = cachedSeek.seek(
+        targetSeconds = targetSeconds,
+        snapshotLocked = {
+            CachedSeekSnapshot(
+                eligible = isCachedSeekEligibleLocked(),
+                generation = loadGeneration,
+                observedTimePos = observedTimePos,
+                cacheState = demuxerCacheState,
+            )
+        },
+        submitCommandLocked = { generation, waiter, onDispatchedLocked ->
+            if (closed || !initialized || generation != loadGeneration || reloading) {
+                false
+            } else {
+                runCatching {
+                    commands.execute {
+                        val shouldSend = synchronized(lock) {
+                            if (closed || !initialized || generation != loadGeneration || reloading ||
+                                !cachedSeek.isWaiterActiveLocked(waiter)
+                            ) {
+                                false
+                            } else {
+                                onDispatchedLocked()
+                                true
+                            }
+                        }
+                        if (!shouldSend) {
+                            waiter.complete(false)
+                            return@execute
+                        }
+                        try {
+                            MPVLib.command(arrayOf("seek", targetSeconds.toString(), "absolute+exact"))
+                        } catch (_: Throwable) {
+                            waiter.complete(false)
+                        }
+                    }
+                }.isSuccess
+            }
+        },
+    )
+
+    private fun isCachedSeekEligibleLocked(): Boolean =
+        initialized && !closed && activeRelayLoad && epochReleased &&
+            attachedCoversView && !reloading && pendingLoad == null &&
+            !awaitingStart && !holdingForExternalMediaLocked()
 
     fun setPanscan(value: Double) = synchronized(lock) {
         if (initialized && !closed) MPVLib.setPropertyDouble("panscan", value.coerceIn(0.0, 1.0))
@@ -392,6 +470,11 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         pendingExternalMedia = null
         pendingRelayMode = null
         attachInFlight = false
+        activeRelayLoad = false
+        epochReleased = false
+        observedTimePos = null
+        demuxerCacheState = null
+        cachedSeek.cancelLocked()
         loadGeneration += 1
         reloading = false
         callerPaused = false
@@ -468,7 +551,10 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         if (initialized && !closed && attachedSurface === surface) detachSurfaceLocked(surface)
     }
 
-    fun snapshot(): MpvMetrics = synchronized(lock) { metrics }
+    fun snapshot(): MpvMetrics = synchronized(lock) {
+        cachedSeek.onMetricsUpdatedLocked(metrics.seeking, observedTimePos)
+        metrics
+    }
 
     fun versionInfo(): Map<String, String> = synchronized(lock) {
         if (!initialized || closed) return emptyMap()
@@ -532,6 +618,8 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         pendingRelayMode = null
         pendingExternalMedia = null
         attachInFlight = false
+        activeRelayLoad = request.relayLoad != null
+        epochReleased = false
         // A reload is the same file at a new epoch, so its track choices carry
         // over. Anything else is a different file whose ids mean nothing here.
         if (!reloading) {
@@ -620,6 +708,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                     synchronized(lock) {
                         if (initialized && !closed && loadGeneration == generation) {
                             attachInFlight = false
+                            epochReleased = true
                             MPVLib.setPropertyBoolean("pause", callerPaused)
                         }
                     }
@@ -660,6 +749,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                 remapTrack(tracks, chosenSubtitle)?.toString() ?: "no",
             )
         }
+        epochReleased = true
         MPVLib.setPropertyBoolean("pause", callerPaused)
     }
 
@@ -699,6 +789,9 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
      * reload.
      */
     private fun resetStreamMetricsLocked() {
+        observedTimePos = null
+        demuxerCacheState = null
+        cachedSeek.cancelLocked()
         metrics = metrics.copy(
             bitrateBitsPerSecond = 0,
             cacheDurationMillis = 0,
@@ -766,6 +859,10 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     /** A property that went unavailable: the picture's description must not outlive its frames. */
     override fun eventProperty(property: String): Unit = synchronized(lock) {
         if (closed || nativeGeneration != loadGeneration || awaitingStart) return
+        when (property) {
+            "time-pos" -> observedTimePos = null
+            "demuxer-cache-state" -> demuxerCacheState = null
+        }
         metrics = metrics.withoutVideoParam(property)
     }
 
@@ -781,19 +878,37 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         }
     }
 
-    override fun eventProperty(property: String, value: Boolean): Unit = synchronized(lock) {
-        if (closed || nativeGeneration != loadGeneration || awaitingStart) return
-        metrics = when (property) {
-            "paused-for-cache" -> metrics.copy(pausedForCache = value)
-            "pause" -> metrics.copy(paused = value)
-            "seeking" -> metrics.copy(seeking = value)
-            "core-idle" -> metrics.copy(coreIdle = value)
-            else -> metrics
+    override fun eventProperty(property: String, value: Boolean) {
+        var notifyCachedSeekCompleted = false
+        synchronized(lock) {
+            if (closed || nativeGeneration != loadGeneration || awaitingStart) return
+            metrics = when (property) {
+                "paused-for-cache" -> metrics.copy(pausedForCache = value)
+                "pause" -> metrics.copy(paused = value)
+                "seeking" -> metrics.copy(seeking = value)
+                "core-idle" -> metrics.copy(coreIdle = value)
+                else -> metrics
+            }
+            if (property == "seeking") {
+                notifyCachedSeekCompleted = cachedSeek.onMetricsUpdatedLocked(metrics.seeking, observedTimePos)
+            }
         }
+        if (notifyCachedSeekCompleted) mainHandler.post { cachedSeekCompletedListener?.invoke() }
     }
 
     override fun eventProperty(property: String, value: String): Unit = synchronized(lock) {
         if (closed || nativeGeneration != loadGeneration || awaitingStart) return
+        if (property == "demuxer-cache-state") {
+            val parsed = parseDemuxerCacheState(value)
+            demuxerCacheState = parsed
+            if (parsed?.forwardBytes != null && parsed.cacheDurationMillis != null) {
+                metrics = metrics.copy(
+                    cacheForwardBytes = parsed.forwardBytes,
+                    cacheStateDurationMillis = parsed.cacheDurationMillis,
+                )
+            }
+            return
+        }
         metrics = when (property) {
             "hwdec-current" -> metrics.copy(hardwareDecoder = value)
             "video-codec" -> metrics.copy(codec = value)
@@ -802,33 +917,45 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
             "video-params/hw-pixelformat" -> metrics.copy(videoHwPixelFormat = value)
             "video-params/gamma" -> metrics.copy(videoGamma = value)
             "video-params/primaries" -> metrics.copy(videoPrimaries = value)
-            "demuxer-cache-state" -> parseCacheState(value)?.let { (bytes, millis) ->
-                metrics.copy(cacheForwardBytes = bytes, cacheStateDurationMillis = millis)
-            } ?: metrics
             else -> metrics
         }
     }
 
-    override fun eventProperty(property: String, value: Double): Unit = synchronized(lock) {
-        if (closed || nativeGeneration != loadGeneration || awaitingStart) return
-        metrics = when (property) {
-            "estimated-vf-fps" -> metrics.copy(framesPerSecond = value)
-            "demuxer-cache-duration" -> metrics.copy(cacheDurationMillis = (value * 1000).toLong())
-            "video-bitrate" -> metrics.copy(bitrateBitsPerSecond = value.toLong())
-            "time-pos" -> metrics.copy(positionSeconds = value)
-            "duration" -> metrics.copy(durationSeconds = value)
-            "avsync" -> metrics.copy(avSyncSeconds = value)
-            "audio-delay" -> metrics.copy(audioDelaySeconds = value)
-            "sub-delay" -> metrics.copy(subtitleDelaySeconds = value)
-            "audio-pts" -> metrics.copy(audioPtsSeconds = value)
-            "video-params/sig-peak" -> metrics.copy(videoSignalPeak = value)
-            else -> metrics
+    override fun eventProperty(property: String, value: Double) {
+        var notifyCachedSeekCompleted = false
+        synchronized(lock) {
+            if (closed || nativeGeneration != loadGeneration || awaitingStart) return
+            metrics = when (property) {
+                "estimated-vf-fps" -> metrics.copy(framesPerSecond = value)
+                "demuxer-cache-duration" -> metrics.copy(cacheDurationMillis = (value * 1000).toLong())
+                "video-bitrate" -> metrics.copy(bitrateBitsPerSecond = value.toLong())
+                "time-pos" -> {
+                    if (value.isFinite()) observedTimePos = value
+                    metrics.copy(positionSeconds = value)
+                }
+                "duration" -> metrics.copy(durationSeconds = value)
+                "avsync" -> metrics.copy(avSyncSeconds = value)
+                "audio-delay" -> metrics.copy(audioDelaySeconds = value)
+                "sub-delay" -> metrics.copy(subtitleDelaySeconds = value)
+                "audio-pts" -> metrics.copy(audioPtsSeconds = value)
+                "video-params/sig-peak" -> metrics.copy(videoSignalPeak = value)
+                else -> metrics
+            }
+            if (property == "time-pos") {
+                notifyCachedSeekCompleted = cachedSeek.onMetricsUpdatedLocked(
+                    seeking = metrics.seeking,
+                    observedTimePos = observedTimePos,
+                    timePosChanged = value.isFinite(),
+                )
+            }
         }
+        if (notifyCachedSeekCompleted) mainHandler.post { cachedSeekCompletedListener?.invoke() }
     }
 
     override fun event(eventId: Int) {
         var attach: Triple<Long, String, RelayAuxMode>? = null
         var releaseMuxedGeneration: Long? = null
+        var notifyCachedSeekCompleted = false
         synchronized(lock) {
             if (closed || nativeGeneration != loadGeneration) return
             if (eventId == MPVLib.MpvEvent.START_FILE) {
@@ -836,11 +963,20 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                 return
             }
             if (awaitingStart) return
+            if (eventId == MPVLib.MpvEvent.SEEK) {
+                cachedSeek.onSeekEventLocked(loadGeneration)
+                return
+            }
             if (eventId == MPVLib.MpvEvent.END_FILE && reloading) return@synchronized
+            if (eventId == MPVLib.MpvEvent.END_FILE || eventId == MPVLib.MpvEvent.SHUTDOWN) {
+                activeRelayLoad = false
+                epochReleased = false
+                cachedSeek.cancelLocked()
+            }
             if (eventId == MPVLib.MpvEvent.PLAYBACK_RESTART) {
                 mainHandler.post { pictureListener?.invoke() }
                 // Only the first restart owns auxiliary setup; later restarts
-                // (underruns and track switches) cannot duplicate or release it.
+                // (underruns, track switches, cached seeks) cannot duplicate or release it.
                 when (pendingRelayMode) {
                     RelayAuxMode.EXTERNAL, RelayAuxMode.EXTERNAL_SUBTITLES -> {
                         pendingExternalMedia?.let {
@@ -849,7 +985,12 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                         }
                     }
                     RelayAuxMode.MUXED, RelayAuxMode.NONE -> releaseMuxedGeneration = loadGeneration
-                    null -> Unit
+                    null -> if (epochReleased) {
+                        notifyCachedSeekCompleted = cachedSeek.onPlaybackRestartLocked(
+                            seeking = metrics.seeking,
+                            observedTimePos = observedTimePos,
+                        )
+                    }
                 }
                 pendingRelayMode = null
                 pendingExternalMedia = null
@@ -864,6 +1005,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         }
         attach?.let { (generation, url, mode) -> attachExternalMedia(generation, url, mode) }
         releaseMuxedGeneration?.let(::completeMuxedRestart)
+        if (notifyCachedSeekCompleted) mainHandler.post { cachedSeekCompletedListener?.invoke() }
     }
 
     override fun logMessage(prefix: String, level: Int, text: String) {
@@ -883,6 +1025,11 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
             closed = true
             loadGeneration += 1
             pendingLoad = null
+            activeRelayLoad = false
+            epochReleased = false
+            observedTimePos = null
+            demuxerCacheState = null
+            cachedSeek.cancelLocked()
             if (initialized) {
                 detachSurfaceLocked(attachedSurface)
                 MPVLib.removeLogObserver(this)
@@ -1071,21 +1218,6 @@ data class MpvMetrics(
     val videoPrimaries: String = "",
     val videoSignalPeak: Double = 0.0,
 )
-
-private val CACHE_FORWARD_BYTES = Regex("\"fw-bytes\"\\s*:\\s*(\\d+)")
-private val CACHE_DURATION = Regex("\"cache-duration\"\\s*:\\s*([0-9.eE+-]+)")
-
-/**
- * demuxer-cache-state's forward bytes and cached duration, from the JSON mpv
- * prints the node as; null when either is missing (no cache, or mpv has not
- * measured a duration yet).
- */
-internal fun parseCacheState(json: String): Pair<Long, Long>? {
-    val bytes = CACHE_FORWARD_BYTES.find(json)?.groupValues?.get(1)?.toLongOrNull() ?: return null
-    val seconds = CACHE_DURATION.find(json)?.groupValues?.get(1)?.toDoubleOrNull()
-        ?.takeIf { it.isFinite() && it >= 0 } ?: return null
-    return bytes to (seconds * 1000).toLong()
-}
 
 /** The picture's description cleared, as before the first frame of a stream. */
 internal fun MpvMetrics.withoutVideoParams(): MpvMetrics = copy(

@@ -230,6 +230,35 @@ class RelaySessionControllerTest {
         assertEquals(8, older.lastSeekSession?.downlinkBitDepth)
     }
 
+    // Bugs caught: 0, False positives: 2
+    @Test
+    fun `displayTarget reflects the negotiated display across open, seek, and teardown`() = runBlocking {
+        val media = FakeMedia(ackDelayMillis = 0)
+        val control = FakeControl(media.port, capabilities = ""","high_bit_depth":true,"display_mapping":true""")
+        val controller = controller(control)
+        try {
+            assertNull(controller.displayTarget)
+            controller.connect(display)
+            val first = controller.preparePlayback(
+                "show.mkv", display,
+                highBitDepth = HighBitDepth.HDR, displayTarget = DisplayTarget.SDR,
+            )
+            assertEquals(DisplayTarget.SDR, controller.displayTarget)
+            val pq = DisplayTarget("pq", 540.0)
+            connect(first).use {
+                controller.startServerPlayback()
+                controller.expectPlayerReload()
+                controller.seek(targetPts = 90_000, displayTarget = pq)
+            }
+            assertEquals(pq, controller.displayTarget)
+            controller.teardown()
+            assertNull(controller.displayTarget)
+        } finally {
+            controller.close()
+            media.close()
+        }
+    }
+
     private val twoModels = """[{"name":"passthrough","scale_factor":1},{"name":"2x_Model","scale_factor":2}]"""
 
     /** What a passthrough4k open sent, read and returned, after one seek. */
@@ -413,6 +442,7 @@ class RelaySessionControllerTest {
                         receive("""{"type":"seek_ready","epoch":$epoch$seekReady}""")
                     }
                 }
+                "teardown" -> receive("""{"type":"closed"}""")
             }
             return !cancelled
         }

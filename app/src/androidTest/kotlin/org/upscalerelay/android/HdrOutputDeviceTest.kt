@@ -74,7 +74,7 @@ class HdrOutputDeviceTest {
         // Each relay seek is a load: it decides again, and stays PQ.
         val target = (model.ui.value.mpvMetrics.durationSeconds / 2).coerceAtLeast(5.0)
         val epoch = epochOf(model)
-        onMain { model.seekTo(target) }
+        onMain { model.seekTo(target, allowCache = false) }
         awaitPlaying(model, "seek to $target") { epochOf(model) > epoch }
         assertEquals(output, model.ui.value.videoOutput)
         SystemClock.sleep(3_000)

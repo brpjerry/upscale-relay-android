@@ -146,10 +146,15 @@ class MpvPlayerEngineTest {
         // As mpv prints the node (abridged).
         val state = """{"seekable-ranges":[],"bof-cached":false,"eof-cached":false,"fw-bytes":104857600,""" +
             """"file-cache-bytes":0,"cache-end":512.25,"cache-duration":20.5,"underrun":false,"idle":true}"""
-        assertEquals(104_857_600L to 20_500L, parseCacheState(state))
+        val parsed = parseDemuxerCacheState(state)
+        assertEquals(104_857_600L, parsed?.forwardBytes)
+        assertEquals(20_500L, parsed?.cacheDurationMillis)
         // mpv has not measured a duration yet, or the cache is off.
-        assertEquals(null, parseCacheState("""{"fw-bytes":4096,"underrun":true}"""))
-        assertEquals(null, parseCacheState("{}"))
-        assertEquals(0L to 1_000_000L, parseCacheState("""{"fw-bytes":0,"cache-duration":1e3}"""))
+        assertEquals(null, parseDemuxerCacheState("""{"fw-bytes":4096,"underrun":true}""")?.cacheDurationMillis)
+        assertEquals(null, parseDemuxerCacheState("{}")?.forwardBytes)
+        assertEquals(null, parseDemuxerCacheState("{}")?.cacheDurationMillis)
+        val scientific = parseDemuxerCacheState("""{"fw-bytes":0,"cache-duration":1e3}""")
+        assertEquals(0L, scientific?.forwardBytes)
+        assertEquals(1_000_000L, scientific?.cacheDurationMillis)
     }
 }

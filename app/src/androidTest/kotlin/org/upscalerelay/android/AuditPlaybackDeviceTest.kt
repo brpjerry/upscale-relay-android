@@ -59,7 +59,7 @@ class AuditPlaybackDeviceTest {
             }
             onMain { model.seekTo(5.0) }
             await("local seek", model) {
-                (it.session?.epoch ?: 0) > 0 && !it.seeking && it.mpvMetrics.positionSeconds >= 5
+                !it.seeking && it.seekTargetSeconds == null && it.mpvMetrics.positionSeconds >= 5
             }
             onMain { model.playLocalFallback() }
             await("direct original readiness", model) {
@@ -112,7 +112,7 @@ class AuditPlaybackDeviceTest {
                 model.seekTo(target)
             }
             await("paused seek", model) {
-                (it.session?.epoch ?: 0) > (initial.session?.epoch ?: 0) && !it.seeking &&
+                !it.seeking && it.seekTargetSeconds == null &&
                     it.playerState == MpvPlaybackState.PLAYING &&
                     kotlin.math.abs(it.mpvMetrics.positionSeconds - target) < 8
             }

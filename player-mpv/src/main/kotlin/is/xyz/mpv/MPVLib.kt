@@ -82,6 +82,7 @@ object MPVLib {
         const val END_FILE = 7
         const val FILE_LOADED = 8
         const val VIDEO_RECONFIG = 17
+        const val SEEK = 20
         const val PLAYBACK_RESTART = 21
     }
 }
