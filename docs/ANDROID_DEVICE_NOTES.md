@@ -1,5 +1,30 @@
 # Android device validation notes
 
+## Cached forward seeks within mpv's demuxer cache — 2026-12-06
+
+Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB against the
+relay at `192.168.0.115:8590` on `passthrough`, `hevc-qp18`, 1080p SDR with
+external HTTP audio/subtitles (`Girls und Panzer - MLLSD - 02`).
+
+- **`CachedForwardSeekDeviceTest`** (passed in 28.8 s):
+  - **Playing forward seek inside cache** (`19.2 s → 31.2 s`, `37.2 s` cached):
+    `MPV_EVENT_SEEK` confirmed in 28 ms (`seek to 31.2s (cached)`),
+    `playback-restart` in 363 ms, epoch stayed unchanged (`2`), remaining
+    forward cache stayed ≥10 s, and external HTTP audio stayed in sync
+    (`|avsync| < 0.5 s`).
+  - **Paused forward seek inside cache** (`33.4 s → 43.4 s`, `32.9 s` cached):
+    `MPV_EVENT_SEEK` confirmed in 30 ms, `playback-restart` in 502 ms, epoch
+    stayed `2`, and playback stayed paused.
+  - **Backward seek** (`43.4 s → 28.4 s`): rejected the cache in 1 ms and fell
+    back to a relay-protocol seek (epoch `3`, `playback-restart` in 1.47 s)
+    while staying paused.
+  - **Far-forward seek past cached tail** (`28.4 s → 328.4 s`): rejected the
+    cache in 1 ms and fell back to a relay-protocol seek (epoch `4`,
+    `playback-restart` in 1.61 s).
+- **Regressions:** `PlayerSeekDeviceTest` (22.0 s) and
+  `AuditPlaybackDeviceTest#pausedSeekAndSettingsRestartRetainIntent` (24.8 s)
+  passed on the same build.
+
 ## Settings changed while a file opens — 2026-11-04
 
 Galaxy Tab S9 Ultra, Android 16, over the keyguard, the relay at
