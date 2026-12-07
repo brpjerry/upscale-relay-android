@@ -20,7 +20,7 @@ import kotlin.math.abs
 /**
  * End-to-end device test for cached forward seeks against a live relay server.
  *
- * Verifies on real libmpv + MediaCodec + loopback TCP + external HTTP audio:
+ * Verifies on real libmpv + MediaCodec + loopback TCP:
  * 1. A forward seek inside mpv's demuxer cache keeps the active epoch, lands
  *    accurately with audio in sync, and retains the remaining forward cache.
  * 2. A second forward seek inside the cache while paused also keeps the epoch
@@ -97,9 +97,16 @@ class CachedForwardSeekDeviceTest {
                 SystemClock.sleep(1_500)
                 val synced = model.ui.value.mpvMetrics
                 assertTrue(
-                    "external audio should stay in sync after cached seek (avsync=${synced.avSyncSeconds}s audioPts=${synced.audioPtsSeconds}s)",
+                    "audio should stay in sync after cached seek (auxTracks=${afterPlaySeek.session?.auxTracks} avsync=${synced.avSyncSeconds}s audioPts=${synced.audioPtsSeconds}s)",
                     synced.audioPtsSeconds > 0.0 && abs(synced.avSyncSeconds) < 0.5,
                 )
+
+                // Ensure enough forward cache is still buffered before pausing (pausing
+                // pauses the server pipeline too) so the 10 s paused seek stays in cache.
+                await("15 s forward cache before paused seek", model, 30_000) {
+                    check(it.error == null) { it.error.toString() }
+                    it.mpvMetrics.cacheDurationMillis >= 15_000L
+                }
 
                 // 2) Paused forward seek inside cache: epoch stays unchanged and playback stays paused.
                 onMain { model.togglePaused() }
