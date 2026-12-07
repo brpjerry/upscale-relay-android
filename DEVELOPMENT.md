@@ -126,6 +126,12 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
 - `PlayerSeekDeviceTest` needs the real relay and `-e auditMediaPath` with a
   file of 20 minutes or more. It presses the skip buttons back to back and
   checks where playback lands.
+- `CachedForwardSeekDeviceTest` needs the real relay and `-e auditMediaPath`
+  with a file of 10 minutes or more. It waits for 35 s of forward cache, then
+  verifies a playing forward seek inside cache (same epoch, remaining cache
+  kept, audio in sync), a paused forward seek inside cache (same epoch, stays
+  paused), a backward seek (new epoch, stays paused), and a far forward seek
+  past the cached tail (new epoch).
 - `Passthrough4kDeviceTest` needs the real relay, `-e uhdMediaPath` with a
   2160p library file and `-e fhdMediaPath` with a 1080p one, and `-e model`
   when the server lacks `2x_AnimeJaNai_HD_V3_Compact`. Under "Use

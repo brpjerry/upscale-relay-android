@@ -113,7 +113,7 @@ internal data class CachedSeekSnapshot(
  * - Clears the floor once mpv finishes landing (`PLAYBACK_RESTART` after
  *   `time-pos` updates, `time-pos` reaching `floor - 1s` while not seeking,
  *   or [floorTimeoutNanos] elapsing) and signals completion so callers can
- *   refresh UI position and buffer reports immediately.
+ *   refresh UI position and the buffer snapshot the next 500 ms report sends.
  */
 internal class CachedSeekCoordinator(
     private val lock: Any = Any(),
