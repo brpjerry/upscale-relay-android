@@ -1,6 +1,5 @@
 package org.upscalerelay.client
 
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -28,8 +27,6 @@ import org.upscalerelay.protocol.MediaFraming
 import org.upscalerelay.protocol.MediaPacket
 import org.upscalerelay.protocol.SessionInfo
 import org.upscalerelay.protocol.VideoColor
-import org.upscalerelay.protocol.VideoSize
-import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
@@ -145,13 +142,12 @@ class RelaySessionControllerTest {
         }
     }
 
-    private fun controller(control: FakeControl, probeTimeoutMillis: Long = 10_000) = RelaySessionController(
+    private fun controller(control: FakeControl) = RelaySessionController(
         host = "127.0.0.1",
         port = 8590,
         attachmentCacheRoot = null,
         webSocketFactory = control,
         playerConnectTimeoutMillis = CONNECT_WINDOW_MILLIS,
-        sourceSizeProbeTimeoutMillis = probeTimeoutMillis,
     )
 
     private fun connect(endpoint: PlaybackEndpoint): Socket {
@@ -259,127 +255,38 @@ class RelaySessionControllerTest {
         }
     }
 
-    private val twoModels = """[{"name":"passthrough","scale_factor":1},{"name":"2x_Model","scale_factor":2}]"""
+    private val twoModels =
+        """[{"name":"passthrough","scale_factor":1},{"name":"2x_Model","scale_factor":2},{"name":"SD_Preset","scale_factor":2,"multi":true}]"""
 
-    /** What a passthrough4k open sent, read and returned, after one seek. */
-    private class Opened(
-        val control: FakeControl,
-        val endpoint: PlaybackEndpoint,
-        val seeked: PlaybackEndpoint,
-        val probed: List<String>,
-    )
-
-    private suspend fun openLibraryFile(
-        passthrough4k: Boolean = true,
-        model: String = "2x_Model",
-        known: VideoSize? = null,
-        probe: suspend () -> VideoSize?,
-    ): Opened {
+    // Bugs caught: 0, False positives: 0
+    @Test(timeout = 20_000)
+    fun `model_skipped_by_bounds is propagated across open and seek while keeping the chosen model`() = runBlocking {
         val media = FakeMedia(ackDelayMillis = 0)
-        val control = FakeControl(media.port, models = twoModels)
-        val controller = controller(control, probeTimeoutMillis = 500)
-        val probed = CopyOnWriteArrayList<String>()
+        val control = FakeControl(
+            media.port,
+            models = twoModels,
+            opened = ""","model_skipped_by_bounds":true""",
+        )
+        val controller = controller(control)
         try {
-            controller.connect(display)
+            val connected = controller.connect(display)
+            assertTrue(connected.capabilities.models.first { it.name == "SD_Preset" }.multi)
             val endpoint = controller.preparePlayback(
-                "Films/Big Movie.mkv", display,
-                requestedModel = model,
-                passthrough4k = passthrough4k,
-                knownSourceSize = known,
-                sourceSizeProbe = { url ->
-                    probed += url
-                    probe()
-                },
+                "Films/Big Movie.mkv",
+                display,
+                requestedModel = "SD_Preset",
             )
             val seeked = connect(endpoint).use {
                 controller.startServerPlayback()
                 controller.expectPlayerReload()
                 controller.seek(targetPts = 90_000)
             }
-            return Opened(control, endpoint, seeked, probed)
-        } finally {
-            controller.close()
-            media.close()
-        }
-    }
-
-    @Test(timeout = 20_000)
-    fun `passthrough4k opens a 4K library file with passthrough, through a seek too`() = runBlocking {
-        val uhd = VideoSize(3840, 2160)
-        val opened = openLibraryFile { uhd }
-        assertEquals(listOf("http://127.0.0.1:8590/media/Films/Big%20Movie.mkv"), opened.probed)
-        assertEquals(PASSTHROUGH_MODEL, opened.control.sent("open_session")["model"]?.jsonPrimitive?.content)
-        for (endpoint in listOf(opened.endpoint, opened.seeked)) {
-            assertEquals(PASSTHROUGH_MODEL, endpoint.model)
-            assertEquals("2x_Model", endpoint.chosenModel)
-            assertTrue(endpoint.passthroughFor4k)
-            assertEquals(PASSTHROUGH_MODEL, endpoint.session.model)
-            assertEquals(uhd, endpoint.session.sourceSize)
-        }
-    }
-
-    @Test(timeout = 30_000)
-    fun `a smaller file, a failed or slow probe, and the option off keep the chosen model`() = runBlocking {
-        val fhd = VideoSize(1920, 1080)
-        val cases = mapOf(
-            "1080p" to openLibraryFile { fhd },
-            "failed" to openLibraryFile { throw IOException("HTTP 404") },
-            "no video" to openLibraryFile { null },
-            "slow" to openLibraryFile { awaitCancellation() },
-        )
-        for ((name, opened) in cases) {
-            assertEquals(name, "2x_Model", opened.control.sent("open_session")["model"]?.jsonPrimitive?.content)
-            assertEquals(name, "2x_Model", opened.seeked.model)
-            assertFalse(name, opened.seeked.passthroughFor4k)
-            assertEquals(name, 1, opened.probed.size)
-        }
-        assertEquals(fhd, cases.getValue("1080p").endpoint.session.sourceSize)
-        assertNull(cases.getValue("failed").endpoint.session.sourceSize)
-
-        // Nothing to decide, so nothing is read.
-        val off = openLibraryFile(passthrough4k = false) { error("probed with the option off") }
-        assertEquals("2x_Model", off.endpoint.model)
-        assertNull(off.endpoint.session.sourceSize)
-        val chosenPassthrough = openLibraryFile(model = PASSTHROUGH_MODEL) { error("probed for passthrough") }
-        assertEquals(PASSTHROUGH_MODEL, chosenPassthrough.endpoint.model)
-        assertFalse(chosenPassthrough.endpoint.passthroughFor4k)
-        assertTrue(off.probed.isEmpty() && chosenPassthrough.probed.isEmpty())
-    }
-
-    @Test(timeout = 20_000)
-    fun `a restart that knows the file's size does not read it again`() = runBlocking {
-        val uhd = VideoSize(3840, 2160)
-        // A probe that would fail now cannot put the 4K file back on the model.
-        val restarted = openLibraryFile(known = uhd) { throw IOException("the network is not back yet") }
-        assertTrue(restarted.probed.isEmpty())
-        assertEquals(PASSTHROUGH_MODEL, restarted.control.sent("open_session")["model"]?.jsonPrimitive?.content)
-        assertEquals(uhd, restarted.seeked.session.sourceSize)
-        // Known with the option off: kept for the next toggle, and the model stays.
-        val off = openLibraryFile(passthrough4k = false, known = uhd) { error("probed with the option off") }
-        assertEquals("2x_Model", off.endpoint.model)
-        assertEquals(uhd, off.endpoint.session.sourceSize)
-    }
-
-    @Test(timeout = 20_000)
-    fun `a controller closed while the size is read opens no session`() = runBlocking {
-        val media = FakeMedia(ackDelayMillis = 0)
-        val control = FakeControl(media.port, models = twoModels)
-        val controller = controller(control)
-        try {
-            controller.connect(display)
-            val opened = runCatching {
-                controller.preparePlayback(
-                    "film.mkv", display,
-                    requestedModel = "2x_Model",
-                    passthrough4k = true,
-                    sourceSizeProbe = {
-                        controller.close()
-                        VideoSize(3840, 2160)
-                    },
-                )
+            assertEquals("SD_Preset", control.sent("open_session")["model"]?.jsonPrimitive?.content)
+            for (ep in listOf(endpoint, seeked)) {
+                assertEquals("SD_Preset", ep.model)
+                assertEquals("SD_Preset", ep.session.model)
+                assertTrue(ep.session.modelSkippedByBounds)
             }
-            assertTrue(opened.isFailure)
-            assertFalse(control.sentAny("open_session"))
         } finally {
             controller.close()
             media.close()

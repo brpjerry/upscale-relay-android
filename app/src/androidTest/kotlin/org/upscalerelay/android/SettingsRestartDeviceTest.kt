@@ -273,8 +273,6 @@ class SettingsRestartDeviceTest {
                 model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(autoPlayNext)
                 model.setModel(PASSTHROUGH_MODEL)
-                // A 4K file would otherwise play passthrough under any model.
-                model.setPassthrough4k(false)
                 model.connect()
             }
             await("connect", model, 30_000) { it.sessionState == SessionState.BROWSING && !it.busy }

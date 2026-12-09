@@ -285,7 +285,7 @@ release.yml` builds and publishes the signed APK with those notes.
   instead of waiting for the 1 s metrics tick.
 - **A playback setting reaches the stream only through
   `applyStreamSettings`, once nothing is opening.** Model, quality, fit,
-  resize algorithm, "Use 10 bit video" and the 4K passthrough option can
+  resize algorithm and "Use 10 bit video" can
   change while an open, reconnect or file advance runs. That work may or may
   not have read the new value, and until it publishes, the session on screen
   may be the file being left. So the decision waits for `openingJob`,
@@ -437,30 +437,17 @@ release.yml` builds and publishes the signed APK with those notes.
   only once its release fence has signalled, however long that takes. The
   wait runs on its own thread, so neither the binder callback nor the relay
   thread blocks on it.
-- **"Use passthrough for 4K or higher resolution videos" swaps the model a
-  session sends, never the model the user chose.** `ModelChoice` (in
-  `relay-client`) decides at the open, as the desktop's
-  `SessionConfig.passthrough_4k` does: 3840 wide or 2160 tall and up
-  (`is4kOrHigher`) opens with `passthrough`. An uplink's size is its own
-  demuxer's; a library file's is read through `/media` before the open
-  (`ServerVideoSize`: MediaExtractor over `HttpRangeReader`, only when the
-  option can change the model), and a probe that fails or takes over 10 s
-  keeps the chosen model. A restart of the same file passes the size the
-  last open read for that file (`SourceSizeMemo`, as `knownSourceSize`)
-  instead of probing again, so a resume whose network is not back yet
-  cannot put a 4K file on the model. Never take it from `state.session`:
-  next/previous and auto-play move `activeOrigin` to the next file before
-  that file has a session. `PlaybackEndpoint.model` and
-  `SessionInfo.model` are what was sent; `chosenModel` is what the app
-  stores as `selectedModel` and saves. Storing `endpoint.model` instead, as
-  every open did before, would make one 4K file switch the user's model to
-  passthrough for good. Toggling restarts only a stream it changes
-  (`passthrough4kChangesStream`), and another upscaling model leaves a 4K
-  passthrough stream alone (`modelChangeKeepsStream`); both are decided as
-  every playback setting is (`applyStreamSettings`, above). After the first
-  load, only the switch and an import set `passthrough4k` in the UI state, as with
-  `fileLoggingEnabled`: its own DataStore writes can come back behind older
-  ones.
+- **Resolution bounds (`max_height` / `max_width`) are enforced server-side.**
+  The client always sends the user's chosen model (including server-side
+  `.multi.json` presets advertised with `multi: true`) without pre-probing
+  `/media`. When the server skips every stage because the source exceeds
+  manifest bounds and runs passthrough instead, it sets
+  `session_opened.model_skipped_by_bounds: true`: the player displays
+  `passthrough (above max resolution)` in the now-playing description and
+  `sustainWarning` treats the session like passthrough (suggesting only a
+  lower quality). Switching models always restarts the stream because
+  different models and presets can have different `max_height` bounds (e.g.
+  uncapped `1x` restoration models vs capped `>1x` models).
 - **An uplink sends `video.color` only with a transfer it knows**
   (`platformColor`). The server decides the depth from that colour and reads
   an HEVC uplink's own parameter sets only where it is absent, so an

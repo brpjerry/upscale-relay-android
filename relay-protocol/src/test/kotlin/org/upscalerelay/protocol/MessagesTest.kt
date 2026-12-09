@@ -3,6 +3,7 @@ package org.upscalerelay.protocol
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -252,5 +253,43 @@ class MessagesTest {
                 Json.parseToJsonElement("""$prefix,"attachment_manifest":[{"name":"x","size":67108865,"sha256":"${"b".repeat(64)}"}],"attachment_token":"secret"}""").jsonObject,
             )
         }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `capabilities model multi flag defaults false and ignores non-boolean values`() {
+        val value = Json.parseToJsonElement(
+            """{"protocol_version":1,"server_name":"relay","models":[""" +
+                """{"name":"passthrough","scale_factor":1},""" +
+                """{"name":"single-x2","scale_factor":2,"multi":false},""" +
+                """{"name":"SD_Anime_Defringe_Grain","scale_factor":2,"multi":true},""" +
+                """{"name":"bad-string","scale_factor":2,"multi":"true"},""" +
+                """{"name":"bad-null","scale_factor":2,"multi":null},""" +
+                """{"name":"bad-int","scale_factor":2,"multi":1}""" +
+                """],"quality_tiers":["lossless-hevc"]}""",
+        ).jsonObject
+        val models = Capabilities.fromJson(value).models.associateBy { it.name }
+        assertFalse(models.getValue("passthrough").multi)
+        assertFalse(models.getValue("single-x2").multi)
+        assertTrue(models.getValue("SD_Anime_Defringe_Grain").multi)
+        assertEquals(2, models.getValue("SD_Anime_Defringe_Grain").scaleFactor)
+        assertFalse(models.getValue("bad-string").multi)
+        assertFalse(models.getValue("bad-null").multi)
+        assertFalse(models.getValue("bad-int").multi)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `session model_skipped_by_bounds defaults false and ignores non-boolean values`() {
+        val base = """{"session_id":"s","media_port":8591,"downlink_token":"t","downlink_codec":"hevc","downlink_width":1,"downlink_height":1"""
+        fun parse(suffix: String) =
+            SessionInfo.fromJson(Json.parseToJsonElement(base + suffix).jsonObject).modelSkippedByBounds
+
+        assertTrue(parse(""","model_skipped_by_bounds":true}"""))
+        assertFalse(parse(""","model_skipped_by_bounds":false}"""))
+        assertFalse(parse("}"))
+        assertFalse(parse(""","model_skipped_by_bounds":null}"""))
+        assertFalse(parse(""","model_skipped_by_bounds":"true"}"""))
+        assertFalse(parse(""","model_skipped_by_bounds":1}"""))
     }
 }

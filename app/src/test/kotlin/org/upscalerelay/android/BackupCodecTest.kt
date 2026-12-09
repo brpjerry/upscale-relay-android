@@ -26,7 +26,6 @@ class BackupCodecTest {
         port = 9001,
         autoPlayNext = false,
         model = "2x_AnimeJaNai_HD_V3_Compact",
-        passthrough4k = true,
         qualityTier = "hevc-qp10",
         fitMode = "cover",
         resizeAlgorithm = "lanczos",
@@ -205,5 +204,26 @@ class BackupCodecTest {
         )
         assertEquals("upscale-relay-backup-20260725-213005.json", first)
         assertNotEquals(first, second)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `legacy passthrough4k key in older backups is ignored and not re-exported`() {
+        val legacy = """
+            {
+              "format": "${BackupCodec.FORMAT}",
+              "version": 1,
+              "playbackDefaults": {
+                "model": "SD_Anime_Defringe_Grain",
+                "passthrough4k": true,
+                "qualityTier": "hevc-qp10"
+              }
+            }
+        """.trimIndent()
+        val decoded = BackupCodec.decode(legacy, AppPreferences())
+        assertEquals("SD_Anime_Defringe_Grain", decoded.model)
+        assertEquals("hevc-qp10", decoded.qualityTier)
+        val reencoded = BackupCodec.encode(decoded, "0.26.0", Instant.EPOCH)
+        assertTrue(!reencoded.contains("passthrough4k"))
     }
 }

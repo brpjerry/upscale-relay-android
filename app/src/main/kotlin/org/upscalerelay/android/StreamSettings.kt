@@ -17,12 +17,11 @@ internal data class StreamSettings(
     val fitMode: String,
     val resizeAlgorithm: String,
     val tenBitVideo: Boolean,
-    val passthrough4k: Boolean,
 )
 
 /** The settings an open made now would read. */
 internal val RelayUiState.streamSettings: StreamSettings
-    get() = StreamSettings(selectedModel, qualityTier, fitMode, resizeAlgorithm, tenBitVideo, passthrough4k)
+    get() = StreamSettings(selectedModel, qualityTier, fitMode, resizeAlgorithm, tenBitVideo)
 
 /**
  * What the stream an open that read these settings carries: the model and
@@ -44,10 +43,9 @@ internal fun <T> settledChoice(current: T, read: T, resolved: T): T = if (curren
  * Whether the relay stream on screen must restart to carry the settings
  * chosen now. [openedWith] is what it was opened with ([carrying]); null when
  * no stream is known to carry any: a restart, reconnect or advance has taken
- * it down and not published another. Model, 10-bit and passthrough changes
- * restart only a stream they change (modelChangeKeepsStream,
- * tenBitVideoChangesStream, passthrough4kChangesStream), judged against the
- * session on screen, which is the published one by the time this is asked.
+ * it down and not published another. 10-bit changes restart only a stream they
+ * change ([tenBitVideoChangesStream]), judged against the session on screen,
+ * which is the published one by the time this is asked.
  */
 internal fun RelayUiState.settingsRestartNeeded(openedWith: StreamSettings?, decodesMain10: Boolean): Boolean {
     if (openedWith == null) return true
@@ -55,9 +53,6 @@ internal fun RelayUiState.settingsRestartNeeded(openedWith: StreamSettings?, dec
     return wanted.qualityTier != openedWith.qualityTier ||
         wanted.fitMode != openedWith.fitMode ||
         wanted.resizeAlgorithm != openedWith.resizeAlgorithm ||
-        // The stand-in is judged against the model the stream was opened
-        // for: passthrough chosen then has no 4K stand-in to keep.
-        (wanted.model != openedWith.model && !copy(selectedModel = openedWith.model).modelChangeKeepsStream(wanted.model)) ||
-        (wanted.tenBitVideo != openedWith.tenBitVideo && tenBitVideoChangesStream(decodesMain10)) ||
-        (wanted.passthrough4k != openedWith.passthrough4k && passthrough4kChangesStream(wanted.passthrough4k))
+        wanted.model != openedWith.model ||
+        (wanted.tenBitVideo != openedWith.tenBitVideo && tenBitVideoChangesStream(decodesMain10))
 }
