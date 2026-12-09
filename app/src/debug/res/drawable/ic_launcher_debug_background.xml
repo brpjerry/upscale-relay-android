@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFB300"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Hazard stripes across the bottom-right corner. -->
+    <path
+        android:fillColor="#152A3A"
+        android:pathData="M108,45 L108,51 L51,108 L45,108 Z" />
+    <path
+        android:fillColor="#152A3A"
+        android:pathData="M108,56 L108,62 L62,108 L56,108 Z" />
+    <path
+        android:fillColor="#152A3A"
+        android:pathData="M108,67 L108,73 L73,108 L67,108 Z" />
+</vector>

@@ -58,9 +58,9 @@ release.yml` builds and publishes the signed APK with those notes.
   2026-07-26. Match the *network* too: a tier the Wi-Fi cannot carry starves
   the client just as effectively (`average_mbps` in the telemetry snapshot).
 - **Debug builds always carry the debug icon.** `app/src/debug/res/drawable/
-  ic_launcher.xml` (amber, hazard-striped corner) shadows the navy release
-  icon in `app/src/main`, so a debug install is recognisable on the tablet at
-  a glance. Never give a debug build the release icon: do not delete or
+  ic_launcher.xml` (amber, hazard-striped corner) shadows the OLED-black
+  Scale Frame release icon in `app/src/main`, so a debug install is recognisable
+  on the tablet at a glance. Never give a debug build the release icon: do not delete or
   bypass that file, do not point the manifest's `android:icon` at a different
   drawable for debug, and when the release icon changes, redraw the debug
   variant alongside it rather than letting the two converge. This holds for
