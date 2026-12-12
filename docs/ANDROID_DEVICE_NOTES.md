@@ -1,5 +1,36 @@
 # Android device validation notes
 
+## Relay v1.0.0 multi-model presets, server-side bounds, and adaptive icon — 2026-12-12
+
+Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB (`192.168.0.51:5555`)
+against the live relay server at `192.168.0.115:8590` advertising `.multi.json`
+preset `SD_Anime_Defringe_Grain` (`multi: true`, `scale_factor: 4`).
+
+- **`MultiModelAndBoundsDeviceTest`** (passed in 25.2 s):
+  - **`.multi.json` preset on SD media** (`Hyakko 01`, 704×480): opened with
+    `SD_Anime_Defringe_Grain`, `modelSkippedByBounds == false`, now-playing
+    description prefixed with `SD_Anime_Defringe_Grain · `, played smoothly.
+  - **Server-side bounds skip on 4K media** (`Cyberpunk Edgerunners S02E01`,
+    2160p DV/HDR10): opened with `SD_Anime_Defringe_Grain` sent directly (no
+    client-side `/media` pre-probe), received `model_skipped_by_bounds: true`,
+    displayed `passthrough (above max resolution) · …`, kept
+    `SD_Anime_Defringe_Grain` selected and persisted, and preserved both across
+    a 60 s seek and a quality-tier restart.
+  - **Mid-play model switches on 4K media**: switching explicitly to
+    `passthrough` restarted onto a new session and dropped the `(above max
+    resolution)` suffix (`passthrough · …`); switching to
+    `2x_AnimeJaNai_HD_V3_Compact` restarted cleanly and reported
+    `model_skipped_by_bounds: true` again. `files/phase4-latest.json` recorded
+    `model_skipped_by_bounds: true` with `source_width`/`source_height` null.
+- **Visual & UI checks:** Confirmed the new amber hazard-striped Scale Frame
+  debug adaptive icon in Samsung One UI's taskbar and App Info, `Preset · ×4`
+  tag beside `SD_Anime_Defringe_Grain` in the Model picker, removal of the
+  retired 4K passthrough switch from Settings, and zero `PlaybackService` /
+  `ic_notification` warnings in logcat.
+- **Regressions:** `SettingsRestartDeviceTest` (4/4 wireless-safe tests,
+  74.3 s), `AuditFixesDeviceTest` (4/4), and `AuditUiDeviceTest` (3/3, 19.6 s
+  combined) all passed on the same build.
+
 ## Cached forward seeks within mpv's demuxer cache — 2026-12-06
 
 Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB against the

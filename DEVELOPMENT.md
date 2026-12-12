@@ -132,6 +132,16 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
   kept, audio in sync), a paused forward seek inside cache (same epoch, stays
   paused), a backward seek (new epoch, stays paused), and a far forward seek
   past the cached tail (new epoch).
+- `MultiModelAndBoundsDeviceTest` needs the real relay (`v1.0.0+`),
+  `-e sdMediaPath` with an SD/HD library file and `-e uhdMediaPath` with a
+  2160p library file, plus optional `-e preset` (defaults to the first
+  advertised `multi == true` preset) and `-e model` (defaults to
+  `2x_AnimeJaNai_HD_V3_Compact`). It checks that the `.multi.json` preset
+  plays the SD/HD file (`modelSkippedByBounds == false`), that the 2160p file
+  reports `model_skipped_by_bounds == true` with `"passthrough (above max
+  resolution)"` preserved across a seek and a quality restart while keeping
+  the chosen model saved, and that mid-play switches to `passthrough` and a
+  single `>1x` model restart cleanly.
 - `SettingsRestartDeviceTest` needs the real relay and `-e auditMediaPath`
   with a library file of 7 minutes or more that has a next file in its
   folder, plus `-e model` when the server lacks
