@@ -821,6 +821,7 @@ class RelaySessionController internal constructor(
                                 lastReportedTarget = targetMillis
                             }
                         } catch (error: Throwable) {
+                            if (takenOver || channel?.takenOver == true) break
                             if (!(mutableResuming.value || channel !== control || resumable())) throw error
                         }
                     }

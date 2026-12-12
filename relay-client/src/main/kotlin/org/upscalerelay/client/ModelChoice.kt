@@ -11,7 +11,11 @@ const val PASSTHROUGH_MODEL = "passthrough"
  * `max_width`) are enforced server-side.
  */
 object ModelChoice {
-    /** [requested] when the server advertises it, else the server's first upscaling model. */
+    /**
+     * [requested] when the server advertises it, else [Capabilities.phaseOneModel]
+     * (preferring the first single non-passthrough model, then the first multi-model
+     * preset, then [PASSTHROUGH_MODEL]).
+     */
     fun chosenModel(caps: Capabilities, requested: String?): String =
         requested?.takeIf { name -> caps.models.any { it.name == name } } ?: caps.phaseOneModel
 }

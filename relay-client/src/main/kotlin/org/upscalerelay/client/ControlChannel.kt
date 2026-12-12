@@ -452,7 +452,11 @@ internal class ControlChannel(
     private fun send(message: JsonObject) {
         terminalError.get()?.let { throw it }
         check(!closed.get()) { "control channel is closed" }
-        check(webSocket.send(message.toString())) { "control WebSocket rejected message" }
+        if (!webSocket.send(message.toString())) {
+            terminalError.get()?.let { throw it }
+            if (takenOver) throw SessionTakenOverException()
+            error("control WebSocket rejected message")
+        }
     }
 
     override fun close() {
@@ -535,7 +539,6 @@ internal class ControlChannel(
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            webSocket.close(code, reason)
             if (code == CLOSE_SESSION_TAKEN_OVER) takenOver = true
             if (!teardownAcknowledged.get()) {
                 fail(if (code == CLOSE_SESSION_TAKEN_OVER) {
@@ -546,6 +549,7 @@ internal class ControlChannel(
                     IOException("control channel closed: $code $reason")
                 })
             }
+            webSocket.close(code, reason)
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
