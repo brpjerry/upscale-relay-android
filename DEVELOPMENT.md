@@ -153,9 +153,10 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
   sent the old value. It checks for one restart with the new setting at the
   position the open published, that no write-back puts the old model or
   tier back, and that the file being left's session is never shown as the
-  next file's. It marks the file it plays to the end as watched. This test
-  and `PlayerSeekDeviceTest` wake the tablet and
-  show over its keyguard (`launchOverKeyguard`).
+  next file's. It marks the file it plays to the end as watched. This test,
+  `PlayerSeekDeviceTest`, `CachedForwardSeekDeviceTest` and
+  `MultiModelAndBoundsDeviceTest` wake the tablet and show over its keyguard
+  (`launchOverKeyguard`).
 - `HdrUplinkDeviceTest` needs HDR fixtures in the debug app's files
   directory, `-e hdrFixtures a.mkv,b.mp4,...`. It checks what each local
   source sends in `open_session.video` (colour, depth, HDR10 metadata, Dolby

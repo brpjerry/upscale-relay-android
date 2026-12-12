@@ -3,8 +3,9 @@
 ## Relay v1.0.0 multi-model presets, server-side bounds, and adaptive icon — 2026-12-12
 
 Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB (`192.168.0.51:5555`)
-against the live relay server at `192.168.0.115:8590` advertising `.multi.json`
-preset `SD_Anime_Defringe_Grain` (`multi: true`, `scale_factor: 4`).
+against the live Upscale Relay Server `v1.1.0` at `192.168.0.115:8590`
+advertising `.multi.json` preset `SD_Anime_Defringe_Grain` (`multi: true`,
+`scale_factor: 4`).
 
 - **`MultiModelAndBoundsDeviceTest`** (passed in 25.2 s):
   - **`.multi.json` preset on SD media** (`Hyakko 01`, 704×480): opened with

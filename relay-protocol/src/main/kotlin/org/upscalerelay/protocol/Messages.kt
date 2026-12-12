@@ -110,7 +110,9 @@ data class Capabilities(
     val sessionResume: Boolean = false,
 ) {
     val phaseOneModel: String
-        get() = models.firstOrNull { it.name != "passthrough" }?.name ?: "passthrough"
+        get() = models.firstOrNull { it.name != "passthrough" && !it.multi }?.name
+            ?: models.firstOrNull { it.name != "passthrough" }?.name
+            ?: "passthrough"
 
     companion object {
         fun fromJson(value: JsonObject): Capabilities {

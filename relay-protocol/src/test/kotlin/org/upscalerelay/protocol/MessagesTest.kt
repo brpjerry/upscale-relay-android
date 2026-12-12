@@ -89,10 +89,15 @@ class MessagesTest {
     @Test
     fun `capabilities choose a real model before passthrough`() {
         val value = Json.parseToJsonElement(
-            """{"protocol_version":1,"server_name":"relay","models":[{"name":"passthrough","scale_factor":1},{"name":"anime-x2","scale_factor":2}],"quality_tiers":["lossless-hevc"],"library":true}""",
+            """{"protocol_version":1,"server_name":"relay","models":[{"name":"passthrough","scale_factor":1},{"name":"SD_Preset","scale_factor":4,"multi":true},{"name":"anime-x2","scale_factor":2}],"quality_tiers":["lossless-hevc"],"library":true}""",
         ).jsonObject
         assertEquals("anime-x2", Capabilities.fromJson(value).phaseOneModel)
         assertEquals(listOf("lanczos"), Capabilities.fromJson(value).resizeAlgorithms)
+
+        val presetsOnly = Json.parseToJsonElement(
+            """{"protocol_version":1,"server_name":"relay","models":[{"name":"passthrough","scale_factor":1},{"name":"SD_Preset","scale_factor":4,"multi":true}],"quality_tiers":["lossless-hevc"]}""",
+        ).jsonObject
+        assertEquals("SD_Preset", Capabilities.fromJson(presetsOnly).phaseOneModel)
     }
 
     @Test

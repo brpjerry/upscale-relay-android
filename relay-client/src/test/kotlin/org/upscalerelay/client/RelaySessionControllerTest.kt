@@ -16,7 +16,6 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,7 +30,6 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.net.URI
-import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -312,9 +310,6 @@ class RelaySessionControllerTest {
 
         /** The last message of [type] the client sent. */
         fun sent(type: String): JsonObject = messages.last { it["type"]?.jsonPrimitive?.content == type }
-
-        /** Whether the client sent any message of [type]. */
-        fun sentAny(type: String): Boolean = messages.any { it["type"]?.jsonPrimitive?.content == type }
 
         override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
             this.request = request
