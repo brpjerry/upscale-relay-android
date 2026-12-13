@@ -16,6 +16,17 @@ a later Android change could use.
   Server code: `discover_auto` in [`relay_server/server.py`][server]; tests in
   [`tests/test_server_auto.py`][tests].
 
+## Version sync with the server
+
+The server shipping Auto is released as **Upscale Relay v1.2.0**. The owner
+decided on 2026-12-12 that Android versions follow the server's from now on.
+The next Android release is therefore **v1.2.0** (`versionName = "1.2.0"` in
+`app/build.gradle.kts`, with `versionCode` bumped as usual, and
+`release-notes/v1.2.0.md`), not v0.27.0, and later releases keep the same
+`major.minor` as the server release they pair with. A patch number may still
+differ when only one side ships a fix. That release's notes should say it pairs
+with Upscale Relay Server v1.2.0+. It needs no code change for Auto (see below).
+
 ## What Auto is
 
 Auto is a virtual model that the server owner configures on the server; clients
