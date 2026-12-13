@@ -58,6 +58,8 @@ data class ModelInfo(
     val scaleFactor: Int?,
     /** True for server-side `.multi.json` presets; absent or false on single models and passthrough. */
     val multi: Boolean = false,
+    /** True for the server's Auto virtual model; absent or false on real models, presets, and passthrough. */
+    val auto: Boolean = false,
 )
 
 data class QualityOption(
@@ -110,7 +112,8 @@ data class Capabilities(
     val sessionResume: Boolean = false,
 ) {
     val phaseOneModel: String
-        get() = models.firstOrNull { it.name != "passthrough" && !it.multi }?.name
+        get() = models.firstOrNull { it.auto }?.name
+            ?: models.firstOrNull { it.name != "passthrough" && !it.multi }?.name
             ?: models.firstOrNull { it.name != "passthrough" }?.name
             ?: "passthrough"
 
@@ -148,6 +151,7 @@ data class Capabilities(
                         name = model.requiredString("name"),
                         scaleFactor = model["scale_factor"]?.jsonPrimitive?.intOrNull,
                         multi = model["multi"].wireBoolean(),
+                        auto = model["auto"].wireBoolean(),
                     )
                 },
                 qualityTiers = qualityTiers,

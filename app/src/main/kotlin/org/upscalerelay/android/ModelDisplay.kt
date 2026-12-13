@@ -37,16 +37,20 @@ internal fun ModelInfo.supportingLabel(): String? {
  * The warning after repeated rebuffers, naming the model the session really
  * runs: when passthrough ran (either chosen directly or because the server
  * skipped every stage due to bounds), another model changes nothing, so only
- * the quality is worth lowering.
+ * the quality is worth lowering. For the server's Auto virtual model, the user
+ * cannot pick a smaller chain inside Auto, so suggest another model instead.
  */
 internal fun sustainWarning(
     sessionModel: String,
     qualityTier: String,
     modelSkippedByBounds: Boolean = false,
+    isAutoModel: Boolean = false,
 ): String {
     val effectivePassthrough = sessionModel == PASSTHROUGH_MODEL || modelSkippedByBounds
     val label = if (effectivePassthrough) PASSTHROUGH_MODEL else sessionModel
-    return "The server is not keeping up with $label at $qualityTier. " +
-        if (effectivePassthrough) "A lower quality should play smoothly."
-        else "A smaller model or lower quality should play smoothly."
+    return "The server is not keeping up with $label at $qualityTier. " + when {
+        effectivePassthrough -> "A lower quality should play smoothly."
+        isAutoModel -> "Another model or lower quality should play smoothly."
+        else -> "A smaller model or lower quality should play smoothly."
+    }
 }

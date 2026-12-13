@@ -1,5 +1,43 @@
 # Android device validation notes
 
+## Relay v1.2.0 Auto virtual model — 2026-12-13
+
+Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB (`192.168.0.164:5555`)
+against the live Upscale Relay Server `v1.2.0` at `192.168.0.115:8590`
+advertising `Auto` (`auto: true`, `scale_factor` absent) first in
+`capabilities.models` with three ranges (`<=800`: `SD_Anime_Clean_Grain`,
+`<=1600`: `2x_AnimeJaNai_HD_V3.1Sharp1_Balanced_SPANF3_b8f64_unshuffle_fp16`,
+above: `passthrough`).
+
+- **`AutoModelDeviceTest`** (passed in 28.1 s):
+  - **Capabilities & defaults:** Verified `Auto` first with `auto == true`,
+    `multi == false`, `scaleFactor == null`, `supportingLabel() == null`, and
+    `phaseOneModel == "Auto"`. A cleared model preference defaulted to and
+    persisted `"Auto"`, while a saved `"passthrough"` selection survived
+    reconnect unchanged.
+  - **SD 480p on Auto** (`Hyakko 01`, 704×480): played `2960×1848` (`hevc-qp18`)
+    with `Auto · hevc-qp18 · 2960×1848` and `modelSkippedByBounds == false`;
+    `GET /status` reported `pipeline.auto = {"range_max_height":800,"model":"SD_Anime_Clean_Grain"}`
+    with both 2× stages active (`2x_AnimeJaNai_SD_V1beta34_Compact_1x3xHxW_dyn-HW_strong_fp16_op21_dynamo`,
+    `2x_AnimeJaNai_HD_V3.1_Balanced_SPANF3_b8f64_unshuffle_fp16`).
+  - **HD 1080p on Auto, seek, and mid-play switches** (`Bad Girl S01E01`,
+    1080p): played `2960×1848` with `Auto · hevc-qp18 · 2960×1848` and
+    `pipeline.auto = {"range_max_height":1600,"model":"2x_AnimeJaNai_HD_V3.1Sharp1_Balanced_SPANF3_b8f64_unshuffle_fp16"}`
+    (1 active stage), preserved across a 60 s seek; mid-play switch to
+    `passthrough` opened a new session (`passthrough · …`, no `pipeline.auto`),
+    and switching back to `Auto` opened a new Auto session with `pipeline.auto`
+    restored.
+  - **4K 2160p on Auto** (`Cyberpunk Edgerunners S02E01`, 2160p DV/HDR10):
+    played `2960×1848` with `pipeline.auto = {"range_max_height":null,"model":"passthrough"}`
+    and `active_stages = []`, keeping `modelSkippedByBounds == false` and plain
+    `Auto · hevc-qp18 · 2960×1848` (no `(above max resolution)` suffix).
+  - Server `/status` confirmed zero leaked sessions (`sessions: []`,
+    `restart_required: false`).
+- **Regressions:** `MultiModelAndBoundsDeviceTest` (24.7 s),
+  `SettingsRestartDeviceTest` (4/4 wireless-safe tests with `-e model Auto`,
+  67.2 s), `AuditFixesDeviceTest` (4/4 wireless-safe), and `AuditUiDeviceTest`
+  (3/3, 16.5 s combined) all passed on the same build.
+
 ## Relay v1.0.0 multi-model presets, server-side bounds, and adaptive icon — 2026-12-12
 
 Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB (`192.168.0.51:5555`)

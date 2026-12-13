@@ -3439,13 +3439,22 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 val session = state.relaySession
                 val sessionModel = session?.model ?: state.selectedModel
                 val skippedByBounds = session?.modelSkippedByBounds == true
+                val isAutoModel = state.capabilities?.models
+                    ?.firstOrNull { it.name == sessionModel }?.auto == true
                 AppLog.w(
                     TAG,
                     "sustain warning: repeated rebuffers with $sessionModel/${state.qualityTier}" +
                         if (skippedByBounds) " (model skipped by bounds)" else "",
                 )
                 mutableUi.update {
-                    it.copy(performanceWarning = sustainWarning(sessionModel, state.qualityTier, skippedByBounds))
+                    it.copy(
+                        performanceWarning = sustainWarning(
+                            sessionModel = sessionModel,
+                            qualityTier = state.qualityTier,
+                            modelSkippedByBounds = skippedByBounds,
+                            isAutoModel = isAutoModel,
+                        ),
+                    )
                 }
             }
         }

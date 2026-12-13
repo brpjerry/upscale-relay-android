@@ -297,4 +297,63 @@ class MessagesTest {
         assertFalse(parse(""","model_skipped_by_bounds":"true"}"""))
         assertFalse(parse(""","model_skipped_by_bounds":1}"""))
     }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `capabilities parse Auto virtual model with absent scale_factor and prefer it as default`() {
+        val value = Json.parseToJsonElement(
+            """{"protocol_version":1,"server_name":"relay","models":[""" +
+                """{"name":"Auto","auto":true},""" +
+                """{"name":"anime-x2","scale_factor":2},""" +
+                """{"name":"SD_Preset","scale_factor":4,"multi":true},""" +
+                """{"name":"passthrough","scale_factor":1},""" +
+                """{"name":"bad-string","scale_factor":2,"auto":"true"},""" +
+                """{"name":"bad-null","scale_factor":2,"auto":null},""" +
+                """{"name":"bad-int","scale_factor":2,"auto":1}""" +
+                """],"quality_tiers":["lossless-hevc"]}""",
+        ).jsonObject
+        val caps = Capabilities.fromJson(value)
+        val auto = caps.models.first()
+        assertEquals("Auto", auto.name)
+        assertNull(auto.scaleFactor)
+        assertFalse(auto.multi)
+        assertTrue(auto.auto)
+        assertEquals("Auto", caps.phaseOneModel)
+
+        val byName = caps.models.associateBy { it.name }
+        assertFalse(byName.getValue("anime-x2").auto)
+        assertFalse(byName.getValue("SD_Preset").auto)
+        assertFalse(byName.getValue("passthrough").auto)
+        assertFalse(byName.getValue("bad-string").auto)
+        assertFalse(byName.getValue("bad-null").auto)
+        assertFalse(byName.getValue("bad-int").auto)
+
+        // Recognizes Auto by its flag even if another entry appears earlier.
+        val reordered = Json.parseToJsonElement(
+            """{"protocol_version":1,"server_name":"relay","models":[""" +
+                """{"name":"anime-x2","scale_factor":2},""" +
+                """{"name":"Auto","auto":true},""" +
+                """{"name":"passthrough","scale_factor":1}""" +
+                """],"quality_tiers":["lossless-hevc"]}""",
+        ).jsonObject
+        assertEquals("Auto", Capabilities.fromJson(reordered).phaseOneModel)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `server status tolerates Auto models list and diagnostic pipeline auto block`() {
+        val status = ServerStatus.fromJson(
+            Json.parseToJsonElement(
+                """{"server":"upscale-relay","protocol_version":1,"restart_required":false,""" +
+                    """"native_teardown_error":null,"models":["Auto","anime-x2","passthrough"],"sessions":[""" +
+                    """{"id":"s1","state":"playing","epoch":0,"pipeline":{"fps":24.0,"active_stages":["stage1"],""" +
+                    """"auto":{"range_max_height":800,"model":"SD_Anime_Clean_Grain"}}},""" +
+                    """{"id":"s2","state":"playing","epoch":0,"pipeline":{"fps":24.0,"active_stages":[],""" +
+                    """"auto":{"range_max_height":null,"model":"passthrough"}}}]}""",
+            ).jsonObject,
+        )
+        assertEquals(setOf("s1", "s2"), status.sessionIds)
+        assertFalse(status.restartRequired)
+        assertNull(status.failedTeardownSessionId)
+    }
 }
