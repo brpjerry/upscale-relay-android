@@ -137,7 +137,7 @@ class PlaybackService : Service() {
             PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(snapshot.title.ifEmpty { "Upscale Relay" })
             .setContentText(if (snapshot.playing) "Playing" else "Paused")
             .setContentIntent(open)

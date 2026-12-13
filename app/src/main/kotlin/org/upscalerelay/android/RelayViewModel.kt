@@ -59,13 +59,11 @@ import org.upscalerelay.client.PlayerBufferSnapshot
 import org.upscalerelay.client.RelayServerException
 import org.upscalerelay.client.RelaySessionController
 import org.upscalerelay.client.SessionState
-import org.upscalerelay.client.SourceSizeProbe
 import org.upscalerelay.client.TeardownUnconfirmedException
 import org.upscalerelay.client.TransportStats
 import org.upscalerelay.client.classifyFailure
 import org.upscalerelay.demux.AndroidMediaSource
 import org.upscalerelay.demux.LocalDocumentHttpServer
-import org.upscalerelay.demux.ServerVideoSize
 import org.upscalerelay.demux.LocalDocumentBrowser
 import org.upscalerelay.demux.LocalDocumentEntry
 import org.upscalerelay.player.mpv.MpvMetrics
@@ -228,8 +226,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      */
     private var streamOpenedWith: StreamSettings? = null
 
-    /** What the last relay open read of its file's size (passthrough4k); a restart of that file reuses it. */
-    private val sourceSizes = SourceSizeMemo<PlaybackOrigin>()
     private var reconnectExhausted = false
     private var activeOrigin: PlaybackOrigin? = null
     private val networkEpoch = MutableStateFlow(0L)
@@ -484,14 +480,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         port = value.port.toString(),
                         autoPlayNext = value.autoPlayNext,
                         selectedModel = value.model,
-                        // Restored once, like fileLoggingEnabled: the switch's own
-                        // writes can come back behind older snapshots, and the
-                        // toggle decides from the state once an open finishes.
-                        // An import applies its value itself (importData).
-                        passthrough4k = if (firstLoad) value.passthrough4k else state.passthrough4k,
-                        // The same for "Show HDR videos in HDR": an older
+                        // Restored once, like fileLoggingEnabled: an older
                         // snapshot must not turn back a switch whose reload
-                        // is under way.
+                        // is under way. An import applies its value itself (importData).
                         hdrOutput = if (firstLoad) value.hdrOutput else state.hdrOutput,
                         // And for the cache size, which the engine and the
                         // buffer reports read from the state.
@@ -794,25 +785,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(actionErrors) { preferences.setCacheMib(mib) }
     }
 
-    /**
-     * "Use passthrough for 4K or higher resolution videos": restarts only a
-     * stream whose model it changes (passthrough4kChangesStream).
-     */
-    fun setPassthrough4k(value: Boolean) {
-        val changed = mutableUi.value.passthrough4k != value
-        mutableUi.value = mutableUi.value.copy(passthrough4k = value)
-        persist { preferences.setPassthrough4k(value) }
-        if (changed) applyStreamSettings()
-    }
-
     fun setModel(value: String) {
         val advertised = mutableUi.value.capabilities?.models.orEmpty().map { it.name }
         if (advertised.isNotEmpty() && value !in advertised) return
         val changed = mutableUi.value.selectedModel != value
         mutableUi.value = mutableUi.value.copy(selectedModel = value)
         persist { preferences.setModel(value) }
-        // A 4K source the option put on passthrough stays on it under another
-        // upscaling model (modelChangeKeepsStream): nothing to restart.
         if (changed) applyStreamSettings()
     }
 
@@ -935,7 +913,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 mutableUi.update {
                     it.copy(
                         fileLoggingEnabled = restored.fileLoggingEnabled,
-                        passthrough4k = restored.passthrough4k,
                         hdrOutput = restored.hdrOutput,
                         cacheMib = restored.cacheMib,
                         backupStatus = BackupStatus(
@@ -1723,7 +1700,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         resizeAlgorithm = landscape.resizeAlgorithm.ifEmpty { null },
                         highBitDepth = downlinkDepth(landscape),
                         displayTarget = displayTarget(landscape),
-                        passthrough4k = landscape.passthrough4k,
                         bufferTargetMillis = cacheTargetEstimateMillis(
                             landscape.cacheMib, landscape.capabilities, landscape.qualityTier,
                         ),
@@ -1732,18 +1708,17 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     val (resumed, start) = applyResumePoint(currentController, endpoint, "local:$uriValue")
                     Triple(resumed, start, source.videoInfo.name)
                 }.onSuccess { (endpoint, start, displayName) ->
-                    AppLog.i(TAG, "opened local file '$displayName' session=${endpoint.session.sessionId} model=${endpoint.model} chosen=${endpoint.chosenModel} source=${endpoint.session.sourceSize ?: "unread"} tier=${endpoint.qualityTier} out=${endpoint.session.downlinkWidth}x${endpoint.session.downlinkHeight} picture=${endpoint.session.pictureDiagnostics()} epoch=${endpoint.session.epoch}")
+                    AppLog.i(TAG, "opened local file '$displayName' session=${endpoint.session.sessionId} model=${endpoint.model} skippedByBounds=${endpoint.session.modelSkippedByBounds} source=${endpoint.session.sourceSize ?: "unread"} tier=${endpoint.qualityTier} out=${endpoint.session.downlinkWidth}x${endpoint.session.downlinkHeight} picture=${endpoint.session.pictureDiagnostics()} epoch=${endpoint.session.epoch}")
                     withContext(Dispatchers.IO) { localDocumentServer?.close() }
                     localDocumentServer = bridge
                     bridge = null
                     localDocumentUri = uriValue
                     activeOrigin = PlaybackOrigin.LocalDocument(uriValue)
-                    sourceSizes.remember(PlaybackOrigin.LocalDocument(uriValue), endpoint.session.sourceSize)
                     warningDismissed = false
                     reconnectExhausted = false
                     sessionStartedAt = Instant.now()
                     val opened = checkNotNull(read)
-                    streamOpenedWith = opened.carrying(endpoint.chosenModel, endpoint.qualityTier)
+                    streamOpenedWith = opened.carrying(endpoint.model, endpoint.qualityTier)
                     // A model chosen while this opened stays, and is saved
                     // already; the settings restart waiting on this applies it.
                     val adoptModel = mutableUi.value.selectedModel == opened.model
@@ -1753,14 +1728,14 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         session = endpoint.session,
                         playingPath = displayName,
                         seekTargetSeconds = startTarget(start),
-                        selectedModel = settledChoice(mutableUi.value.selectedModel, opened.model, endpoint.chosenModel),
+                        selectedModel = settledChoice(mutableUi.value.selectedModel, opened.model, endpoint.model),
                         sessionDescription =
                             "${endpoint.modelDescription()} · ${endpoint.qualityTier} · " +
                                 "${endpoint.session.downlinkWidth}×${endpoint.session.downlinkHeight}",
                     )
                     subtitlePreferenceAppliedSession = null
                     persist {
-                        if (adoptModel) preferences.setModel(endpoint.chosenModel)
+                        if (adoptModel) preferences.setModel(endpoint.model)
                         preferences.addRecentLocalUri(uriValue)
                     }
                     playerEngine.setPanscan(0.0)
@@ -1830,11 +1805,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         resizeAlgorithm = landscape.resizeAlgorithm.ifEmpty { null },
                         highBitDepth = downlinkDepth(landscape),
                         displayTarget = displayTarget(landscape),
-                        passthrough4k = landscape.passthrough4k,
                         bufferTargetMillis = cacheTargetEstimateMillis(
                             landscape.cacheMib, landscape.capabilities, landscape.qualityTier,
                         ),
-                        sourceSizeProbe = serverFileSizeProbe,
                     )
                 }
                 openRetryPending = true
@@ -1863,13 +1836,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 OpenedServerFile(resumed, start, currentController, origin, landscape.streamSettings)
             }
                 .onSuccess { (endpoint, start, currentController, origin, read) ->
-                    AppLog.i(TAG, "opened server file '${file.path.substringAfterLast('/')}' session=${endpoint.session.sessionId} model=${endpoint.model} chosen=${endpoint.chosenModel} source=${endpoint.session.sourceSize ?: "unread"} tier=${endpoint.qualityTier} out=${endpoint.session.downlinkWidth}x${endpoint.session.downlinkHeight} picture=${endpoint.session.pictureDiagnostics()} epoch=${endpoint.session.epoch}")
+                    AppLog.i(TAG, "opened server file '${file.path.substringAfterLast('/')}' session=${endpoint.session.sessionId} model=${endpoint.model} skippedByBounds=${endpoint.session.modelSkippedByBounds} tier=${endpoint.qualityTier} out=${endpoint.session.downlinkWidth}x${endpoint.session.downlinkHeight} picture=${endpoint.session.pictureDiagnostics()} epoch=${endpoint.session.epoch}")
                     activeOrigin = origin
-                    sourceSizes.remember(origin, endpoint.session.sourceSize)
                     warningDismissed = false
                     reconnectExhausted = false
                     sessionStartedAt = Instant.now()
-                    streamOpenedWith = read.carrying(endpoint.chosenModel, endpoint.qualityTier)
+                    streamOpenedWith = read.carrying(endpoint.model, endpoint.qualityTier)
                     // A model chosen while this opened stays, and is saved
                     // already; the settings restart waiting on this applies it.
                     val adoptModel = mutableUi.value.selectedModel == read.model
@@ -1878,14 +1850,14 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         endpoint = endpoint.localUrl,
                         session = endpoint.session,
                         seekTargetSeconds = startTarget(start),
-                        selectedModel = settledChoice(mutableUi.value.selectedModel, read.model, endpoint.chosenModel),
+                        selectedModel = settledChoice(mutableUi.value.selectedModel, read.model, endpoint.model),
                         sessionDescription =
                             "${endpoint.modelDescription()} · ${endpoint.qualityTier} · " +
                                 "${endpoint.session.downlinkWidth}×${endpoint.session.downlinkHeight}",
                     )
                     subtitlePreferenceAppliedSession = null
                     persist {
-                        if (adoptModel) preferences.setModel(endpoint.chosenModel)
+                        if (adoptModel) preferences.setModel(endpoint.model)
                         preferences.addRecent(progressKey(origin))
                     }
                     playerEngine.setPanscan(0.0)
@@ -2661,12 +2633,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 resizeAlgorithm = state.resizeAlgorithm.ifEmpty { null },
                 highBitDepth = downlinkDepth(state),
                 displayTarget = displayTarget(state),
-                passthrough4k = state.passthrough4k,
                 bufferTargetMillis = cacheTargetEstimateMillis(state.cacheMib, connected.capabilities, tier),
-                sourceSizeProbe = serverFileSizeProbe,
-                // Only a restart of the file the last open read: next and
-                // previous move activeOrigin before the session changes.
-                knownSourceSize = sourceSizes.sizeOf(origin),
             )
             is PlaybackOrigin.LocalDocument -> {
                 val uri = origin.uriValue.toUri()
@@ -2695,7 +2662,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         resizeAlgorithm = state.resizeAlgorithm.ifEmpty { null },
                         highBitDepth = downlinkDepth(state),
                         displayTarget = displayTarget(state),
-                        passthrough4k = state.passthrough4k,
                         bufferTargetMillis = cacheTargetEstimateMillis(state.cacheMib, connected.capabilities, tier),
                     ).also { pendingSource = null }
                 } finally {
@@ -2705,7 +2671,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
-        sourceSizes.remember(origin, endpoint.session.sourceSize)
         var finalEndpoint = endpoint
         val timeBase = endpoint.session.timeBase
         var startSeconds = 0.0
@@ -2719,14 +2684,14 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         reconnectExhausted = false
         val pauseIntent = mutableUi.value.paused
         val startAt = startTarget(startSeconds)
-        streamOpenedWith = state.streamSettings.carrying(finalEndpoint.chosenModel, finalEndpoint.qualityTier)
+        streamOpenedWith = state.streamSettings.carrying(finalEndpoint.model, finalEndpoint.qualityTier)
         mutableUi.update {
             it.copy(
                 endpoint = finalEndpoint.localUrl,
                 session = finalEndpoint.session,
                 // A model or tier chosen while a reconnect or advance ran
                 // stays; applyStreamSettings, waiting on it, applies it next.
-                selectedModel = settledChoice(it.selectedModel, state.selectedModel, finalEndpoint.chosenModel),
+                selectedModel = settledChoice(it.selectedModel, state.selectedModel, finalEndpoint.model),
                 qualityTier = settledChoice(it.qualityTier, state.qualityTier, finalEndpoint.qualityTier),
                 paused = pauseIntent,
                 seeking = false,
@@ -3471,10 +3436,16 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (steadyState && mpv.pausedForCache && !lastPausedForCache) {
             rebufferTimestamps = (rebufferTimestamps + now).filter { now - it < 90_000 }
             if (rebufferTimestamps.size >= 2 && state.performanceWarning == null && !warningDismissed) {
-                val sessionModel = state.relaySession?.model ?: state.selectedModel
-                AppLog.w(TAG, "sustain warning: repeated rebuffers with $sessionModel/${state.qualityTier}")
+                val session = state.relaySession
+                val sessionModel = session?.model ?: state.selectedModel
+                val skippedByBounds = session?.modelSkippedByBounds == true
+                AppLog.w(
+                    TAG,
+                    "sustain warning: repeated rebuffers with $sessionModel/${state.qualityTier}" +
+                        if (skippedByBounds) " (model skipped by bounds)" else "",
+                )
                 mutableUi.update {
-                    it.copy(performanceWarning = sustainWarning(sessionModel, state.qualityTier))
+                    it.copy(performanceWarning = sustainWarning(sessionModel, state.qualityTier, skippedByBounds))
                 }
             }
         }
@@ -3563,7 +3534,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 put("control_resuming", state.resumingConnection)
                 put("selected_model", state.selectedModel)
                 put("session_model", session?.model)
-                put("passthrough_4k", state.passthrough4k)
+                put("model_skipped_by_bounds", session?.modelSkippedByBounds == true)
                 put("source_width", session?.sourceSize?.width)
                 put("source_height", session?.sourceSize?.height)
                 put("quality_tier", state.qualityTier)
@@ -3759,36 +3730,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         private const val NETWORK_WAIT_MILLIS = 10_000L
         private const val LIBRARY_CACHE_WRITE_DELAY_MILLIS = 500L
 
-        /**
-         * Reads a library file's size for passthrough4k through /media
-         * (ServerVideoSize), saying in the log what it found and cost. A
-         * failure, or the controller's timeout, keeps the chosen model.
-         */
-        private val serverFileSizeProbe = SourceSizeProbe { url ->
-            val started = System.nanoTime()
-            try {
-                val probed = ServerVideoSize.probe(url)
-                AppLog.i(
-                    TAG,
-                    "read the video size (%s) through /media in %d ms, %d bytes in %d requests".format(
-                        probed.size ?: "no video track",
-                        (System.nanoTime() - started) / 1_000_000,
-                        probed.bytesRead,
-                        probed.requests,
-                    ),
-                )
-                probed.size
-            } catch (cancelled: CancellationException) {
-                if (cancelled is TimeoutCancellationException) {
-                    AppLog.w(TAG, "reading the video size timed out; opening with the chosen model")
-                }
-                throw cancelled
-            } catch (error: Exception) {
-                AppLog.w(TAG, "could not read the video size (${error.message}); opening with the chosen model")
-                null
-            }
-        }
-
         /** The deep colour to ask for at the player's size (downlinkDepthFor). */
         private fun downlinkDepth(state: RelayUiState): HighBitDepth? =
             downlinkDepthFor(state.tenBitVideo, decodesHevcMain10(state.display))
@@ -3837,7 +3778,6 @@ data class RelayUiState(
     val powerSave: Boolean = false,
     // How mpv presents the picture now.
     val videoOutput: VideoOutput = VideoOutput.Sdr,
-    val passthrough4k: Boolean = false,
     // "Cache size", in MiB: one of CACHE_CHOICES_MIB.
     val cacheMib: Int = CACHE_DEFAULT_MIB,
     // The control connection was lost and the session is being resumed on a

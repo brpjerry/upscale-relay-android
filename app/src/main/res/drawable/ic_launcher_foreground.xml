@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Scale Frame artwork matching brpjerry/upscale-relay's desktop_client/logo.py:
+  white high-res target frame, violet source tile (#8B7DFF), cyan diagonal
+  upscale arrow (#3EC9D6), centered within the adaptive icon 66dp safe zone.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M 34.28,49.24 L 34.28,40.06 Q 34.28,34.28 40.06,34.28 L 67.94,34.28 Q 73.72,34.28 73.72,40.06 L 73.72,67.94 Q 73.72,73.72 67.94,73.72 L 58.76,73.72"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.30" />
+    <path
+        android:fillColor="#8B7DFF"
+        android:pathData="M 35.37,56.31 L 47.95,56.31 Q 51.69,56.31 51.69,60.05 L 51.69,72.63 Q 51.69,76.37 47.95,76.37 L 35.37,76.37 Q 31.63,76.37 31.63,72.63 L 31.63,60.05 Q 31.63,56.31 35.37,56.31 Z" />
+    <path
+        android:pathData="M 51.96,56.04 L 64.20,43.80"
+        android:strokeColor="#3EC9D6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.17" />
+    <path
+        android:pathData="M 54.68,43.80 L 64.20,43.80 L 64.20,53.32"
+        android:strokeColor="#3EC9D6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.17" />
+</vector>

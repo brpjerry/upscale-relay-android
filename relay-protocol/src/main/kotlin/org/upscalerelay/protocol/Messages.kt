@@ -53,7 +53,12 @@ data class Rational(val numerator: Int, val denominator: Int) {
     }
 }
 
-data class ModelInfo(val name: String, val scaleFactor: Int?)
+data class ModelInfo(
+    val name: String,
+    val scaleFactor: Int?,
+    /** True for server-side `.multi.json` presets; absent or false on single models and passthrough. */
+    val multi: Boolean = false,
+)
 
 data class QualityOption(
     val id: String,
@@ -105,7 +110,9 @@ data class Capabilities(
     val sessionResume: Boolean = false,
 ) {
     val phaseOneModel: String
-        get() = models.firstOrNull { it.name != "passthrough" }?.name ?: "passthrough"
+        get() = models.firstOrNull { it.name != "passthrough" && !it.multi }?.name
+            ?: models.firstOrNull { it.name != "passthrough" }?.name
+            ?: "passthrough"
 
     companion object {
         fun fromJson(value: JsonObject): Capabilities {
@@ -140,6 +147,7 @@ data class Capabilities(
                     ModelInfo(
                         name = model.requiredString("name"),
                         scaleFactor = model["scale_factor"]?.jsonPrimitive?.intOrNull,
+                        multi = model["multi"].wireBoolean(),
                     )
                 },
                 qualityTiers = qualityTiers,
@@ -454,14 +462,19 @@ data class SessionInfo(
      */
     val downlinkMapping: DownlinkMapping? = null,
     /**
-     * The model sent in open_session: the chosen one, or "passthrough" in its
-     * place for a 4K source. Set by the client; session_opened does not say.
+     * The model sent in open_session. Set by the client; session_opened does
+     * not say.
      */
     val model: String? = null,
     /**
-     * The source's stored size when the client read it: always for an
-     * uplink, and for a server file only when "Use passthrough for 4K or
-     * higher resolution videos" probed it through /media. Set by the client.
+     * True when the server skipped every stage of the selected model/preset
+     * because the source exceeded manifest max_height / max_width and ran
+     * passthrough instead. False on older servers.
+     */
+    val modelSkippedByBounds: Boolean = false,
+    /**
+     * The source's stored size when the client read it (uplink). Set by the
+     * client.
      */
     val sourceSize: VideoSize? = null,
     /**
@@ -482,6 +495,7 @@ data class SessionInfo(
     /** Never prints the bearer tokens a data class would. */
     override fun toString(): String =
         "SessionInfo(sessionId=$sessionId, epoch=$epoch, source=$source, model=$model, " +
+            "modelSkippedByBounds=$modelSkippedByBounds, " +
             "downlink=${downlinkWidth}x$downlinkHeight $downlinkCodec, auxTracks=$auxTracks, " +
             "bufferTargetMillis=$bufferTargetMillis, resumable=${resumeToken != null})"
 
@@ -573,6 +587,7 @@ data class SessionInfo(
             downlinkDolbyVision = value["downlink_dolby_vision"].wireBoolean(),
             sourceBitDepth = value["source_bit_depth"].wireInt()?.takeIf { it > 0 },
             downlinkMapping = DownlinkMapping.fromJson(value["downlink_mapping"]),
+            modelSkippedByBounds = value["model_skipped_by_bounds"].wireBoolean(),
             bufferTargetMillis = value["buffer_target_ms"].wireLong()?.takeIf { it > 0 },
             resumeToken = resume?.first,
             resumeGraceSeconds = resume?.second,

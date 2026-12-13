@@ -286,7 +286,7 @@ class SessionResumeTest {
         assertTrue(failure.kind.recoverable)
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 1, False positives: 0
     @Test(timeout = 20_000)
     fun `a session another connection took over is not taken back or released`() = runBlocking {
         playing()
