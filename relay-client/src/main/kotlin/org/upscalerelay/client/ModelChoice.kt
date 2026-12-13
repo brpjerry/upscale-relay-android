@@ -13,8 +13,8 @@ const val PASSTHROUGH_MODEL = "passthrough"
 object ModelChoice {
     /**
      * [requested] when the server advertises it, else [Capabilities.phaseOneModel]
-     * (preferring the first single non-passthrough model, then the first multi-model
-     * preset, then [PASSTHROUGH_MODEL]).
+     * (preferring the server's Auto entry when advertised, then the first single
+     * non-passthrough model, then the first multi-model preset, then [PASSTHROUGH_MODEL]).
      */
     fun chosenModel(caps: Capabilities, requested: String?): String =
         requested?.takeIf { name -> caps.models.any { it.name == name } } ?: caps.phaseOneModel

@@ -51,7 +51,18 @@ class ModelDisplayTest {
         assertEquals("Preset · ×2", ModelInfo("SD_Anime_Defringe_Grain", 2, multi = true).supportingLabel())
         assertEquals("Preset", ModelInfo("SD_Restore", null, multi = true).supportingLabel())
         assertEquals("×2", ModelInfo("2x_Model", 2, multi = false).supportingLabel())
+        assertNull(ModelInfo("Auto", null, multi = false, auto = true).supportingLabel())
         assertNull(ModelInfo("passthrough", null, multi = false).supportingLabel())
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `Auto model description stays plain Auto unless skipped by preset bounds`() {
+        assertEquals("Auto", endpoint("Auto", skippedByBounds = false).modelDescription())
+        assertEquals(
+            "passthrough (above max resolution)",
+            endpoint("Auto", skippedByBounds = true).modelDescription(),
+        )
     }
 
     // Bugs caught: 0, False positives: 0
@@ -64,6 +75,14 @@ class ModelDisplayTest {
         assertEquals(
             "The server is not keeping up with passthrough at hevc-qp4. A lower quality should play smoothly.",
             sustainWarning("2x_Model", "hevc-qp4", modelSkippedByBounds = true),
+        )
+        assertEquals(
+            "The server is not keeping up with passthrough at hevc-qp4. A lower quality should play smoothly.",
+            sustainWarning("Auto", "hevc-qp4", modelSkippedByBounds = true, isAutoModel = true),
+        )
+        assertEquals(
+            "The server is not keeping up with Auto at hevc-qp4. A lower quality or another model may play smoothly.",
+            sustainWarning("Auto", "hevc-qp4", modelSkippedByBounds = false, isAutoModel = true),
         )
         assertEquals(
             "The server is not keeping up with 2x_Model at hevc-qp4. A smaller model or lower quality should play smoothly.",

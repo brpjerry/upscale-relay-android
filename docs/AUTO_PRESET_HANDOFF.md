@@ -6,6 +6,11 @@ Android-device validation record. **Android needs no change**: the server's new
 who have not picked a model. The rest of this note explains why, and lists what
 a later Android change could use.
 
+Android v1.2.0 has since implemented the `auto` flag and the sustain-warning
+wording; device validation results are in
+[ANDROID_DEVICE_NOTES.md](ANDROID_DEVICE_NOTES.md). Statements below describe
+the `7d3cf0a` baseline.
+
 - Relay server: `8f582cb` on `main`,
   [relay PR #91](https://github.com/brpjerry/upscale-relay/pull/91) ("Advertise
   and run the Auto virtual model in the relay server").

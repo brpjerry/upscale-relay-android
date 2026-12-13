@@ -132,6 +132,17 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
   kept, audio in sync), a paused forward seek inside cache (same epoch, stays
   paused), a backward seek (new epoch, stays paused), and a far forward seek
   past the cached tail (new epoch).
+- `AutoModelDeviceTest` needs the real relay (`v1.2.0+` with a valid
+  `auto.json` whose height-limited ranges cover the SD and 1080p files and
+  whose final `above` range covers the 2160p file), `-e sdMediaPath`,
+  `-e hdMediaPath`, and `-e uhdMediaPath` pointing to SD, 1080p, and 2160p
+  library files. It checks that `Auto` is
+  advertised first (`auto == true`, `scaleFactor == null`, plain label), that a
+  cleared preference defaults to and saves `Auto` while an existing saved model
+  survives reconnect, that SD/HD/4K files play as plain `Auto · …` with
+  `modelSkippedByBounds == false` and `/status` `pipeline.auto` present, and
+  that seeking and switching mid-play between `Auto` and `passthrough` behave
+  cleanly.
 - `MultiModelAndBoundsDeviceTest` needs the real relay (`v1.0.0+`),
   `-e sdMediaPath` with an SD/HD library file and `-e uhdMediaPath` with a
   2160p library file, plus optional `-e preset` (defaults to the first
@@ -154,9 +165,9 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
   position the open published, that no write-back puts the old model or
   tier back, and that the file being left's session is never shown as the
   next file's. It marks the file it plays to the end as watched. This test,
-  `PlayerSeekDeviceTest`, `CachedForwardSeekDeviceTest` and
-  `MultiModelAndBoundsDeviceTest` wake the tablet and show over its keyguard
-  (`launchOverKeyguard`).
+  `PlayerSeekDeviceTest`, `CachedForwardSeekDeviceTest`,
+  `MultiModelAndBoundsDeviceTest`, and `AutoModelDeviceTest` wake the tablet
+  and show over its keyguard (`launchOverKeyguard`).
 - `HdrUplinkDeviceTest` needs HDR fixtures in the debug app's files
   directory, `-e hdrFixtures a.mkv,b.mp4,...`. It checks what each local
   source sends in `open_session.video` (colour, depth, HDR10 metadata, Dolby

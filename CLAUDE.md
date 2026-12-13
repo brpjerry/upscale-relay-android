@@ -40,7 +40,9 @@ export ANDROID_HOME="C:\\Users\\<user>\\AppData\\Local\\Android\\Sdk"
           :relay-protocol:test :relay-demux:testDebugUnitTest
 ```
 
-Releases: bump `versionCode`/`versionName` in `app/build.gradle.kts`, add
+Releases: Android `major.minor` versions follow the paired Upscale Relay server
+release (starting with `v1.2.0`; patch numbers may still differ for one-sided
+fixes). Bump `versionCode`/`versionName` in `app/build.gradle.kts`, add
 `release-notes/v<x.y.z>.md`, merge, then push a `v*` tag — `.github/workflows/
 release.yml` builds and publishes the signed APK with those notes.
 
@@ -437,6 +439,15 @@ release.yml` builds and publishes the signed APK with those notes.
   only once its release fence has signalled, however long that takes. The
   wait runs on its own thread, so neither the binder callback nor the relay
   thread blocks on it.
+- **Auto virtual model is recognized by its `auto` flag, not its name.**
+  `Capabilities.fromJson` parses `auto` with `wireBoolean()` (`ModelInfo.auto`)
+  with a nullable `scaleFactor`, and `Capabilities.phaseOneModel` prefers an
+  `auto` entry first so fresh installs and disappeared saved models default to
+  Auto while existing saved choices are preserved. The UI shows plain `Auto`
+  (`supportingLabel() == null`) without revealing which server range or chain
+  ran, `modelDescription()` shows `passthrough (above max resolution)` only when
+  `model_skipped_by_bounds` is true, and `sustainWarning` suggests a lower
+  quality or another model when the active session model has `auto == true`.
 - **Resolution bounds (`max_height` / `max_width`) are enforced server-side.**
   The client always sends the user's chosen model (including server-side
   `.multi.json` presets advertised with `multi: true`) without pre-probing

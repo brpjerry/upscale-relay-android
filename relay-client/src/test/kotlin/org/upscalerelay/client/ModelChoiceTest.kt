@@ -39,4 +39,28 @@ class ModelChoiceTest {
         assertEquals("2x_Model", ModelChoice.chosenModel(server(), null))
         assertEquals(PASSTHROUGH_MODEL, ModelChoice.chosenModel(server(), PASSTHROUGH_MODEL))
     }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `Auto wins for fresh or missing choices while keeping saved models and falling back if Auto disappears`() {
+        val withAuto = server(
+            ModelInfo("Auto", null, auto = true),
+            ModelInfo("2x_Model", 2),
+            ModelInfo("SD_Anime_Defringe_Grain", 2, multi = true),
+            ModelInfo(PASSTHROUGH_MODEL, 1),
+        )
+        assertEquals("Auto", ModelChoice.chosenModel(withAuto, null))
+        assertEquals("Auto", ModelChoice.chosenModel(withAuto, "gone"))
+        assertEquals("Auto", ModelChoice.chosenModel(withAuto, "Auto"))
+        // Existing users keep their saved model rather than being moved to Auto.
+        assertEquals("2x_Model", ModelChoice.chosenModel(withAuto, "2x_Model"))
+        assertEquals(PASSTHROUGH_MODEL, ModelChoice.chosenModel(withAuto, PASSTHROUGH_MODEL))
+
+        // If Auto disappears from the server, saved Auto falls back to the first real model.
+        val withoutAuto = server(
+            ModelInfo("2x_Model", 2),
+            ModelInfo(PASSTHROUGH_MODEL, 1),
+        )
+        assertEquals("2x_Model", ModelChoice.chosenModel(withoutAuto, "Auto"))
+    }
 }

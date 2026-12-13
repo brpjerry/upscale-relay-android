@@ -16,6 +16,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -285,6 +286,43 @@ class RelaySessionControllerTest {
                 assertEquals("SD_Preset", ep.session.model)
                 assertTrue(ep.session.modelSkippedByBounds)
             }
+        } finally {
+            controller.close()
+            media.close()
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test(timeout = 20_000)
+    fun `Auto model is advertised first, chosen by default, and sent with display and fit_mode`() = runBlocking {
+        val media = FakeMedia(ackDelayMillis = 0)
+        val control = FakeControl(
+            media.port,
+            models = """[{"name":"Auto","auto":true},{"name":"2x_Model","scale_factor":2},{"name":"passthrough","scale_factor":1}]""",
+        )
+        val controller = controller(control)
+        try {
+            val connected = controller.connect(display)
+            val auto = connected.capabilities.models.first()
+            assertEquals("Auto", auto.name)
+            assertTrue(auto.auto)
+            assertNull(auto.scaleFactor)
+            assertEquals("Auto", connected.capabilities.phaseOneModel)
+
+            val endpoint = controller.preparePlayback(
+                "Shows/Episode 01.mkv",
+                display,
+                requestedModel = null,
+                fitMode = "cover",
+            )
+            val open = control.sent("open_session")
+            assertEquals("Auto", open["model"]?.jsonPrimitive?.content)
+            assertEquals("cover", open["fit_mode"]?.jsonPrimitive?.content)
+            assertEquals(display.width, open["display"]?.jsonObject?.get("w")?.jsonPrimitive?.int)
+            assertEquals(display.height, open["display"]?.jsonObject?.get("h")?.jsonPrimitive?.int)
+            assertEquals("Auto", endpoint.model)
+            assertEquals("Auto", endpoint.session.model)
+            assertFalse(endpoint.session.modelSkippedByBounds)
         } finally {
             controller.close()
             media.close()
