@@ -81,7 +81,7 @@ class ModelDisplayTest {
             sustainWarning("Auto", "hevc-qp4", modelSkippedByBounds = true, isAutoModel = true),
         )
         assertEquals(
-            "The server is not keeping up with Auto at hevc-qp4. Another model or lower quality should play smoothly.",
+            "The server is not keeping up with Auto at hevc-qp4. A lower quality or another model may play smoothly.",
             sustainWarning("Auto", "hevc-qp4", modelSkippedByBounds = false, isAutoModel = true),
         )
         assertEquals(

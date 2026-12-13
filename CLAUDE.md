@@ -446,8 +446,8 @@ release.yml` builds and publishes the signed APK with those notes.
   Auto while existing saved choices are preserved. The UI shows plain `Auto`
   (`supportingLabel() == null`) without revealing which server range or chain
   ran, `modelDescription()` shows `passthrough (above max resolution)` only when
-  `model_skipped_by_bounds` is true, and `sustainWarning` suggests another model
-  or lower quality when the active session model has `auto == true`.
+  `model_skipped_by_bounds` is true, and `sustainWarning` suggests a lower
+  quality or another model when the active session model has `auto == true`.
 - **Resolution bounds (`max_height` / `max_width`) are enforced server-side.**
   The client always sends the user's chosen model (including server-side
   `.multi.json` presets advertised with `multi: true`) without pre-probing

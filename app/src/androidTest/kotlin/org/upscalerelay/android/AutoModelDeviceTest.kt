@@ -160,7 +160,11 @@ class AutoModelDeviceTest {
 
             // 3. 4K media on Auto: stays plain "Auto · …" with modelSkippedByBounds == false.
             open(model, uhd!!)
-            assertAutoPlaying(model, host, port, "uhd")
+            val uhdSession = assertAutoPlaying(model, host, port, "uhd")
+            assertTrue(
+                "expected 4K to use Auto's final \"above\" range: $uhdSession",
+                uhdSession.isNull("range_max_height"),
+            )
             close(model)
         }
     }

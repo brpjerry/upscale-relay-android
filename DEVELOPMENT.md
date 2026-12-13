@@ -133,8 +133,10 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
   paused), a backward seek (new epoch, stays paused), and a far forward seek
   past the cached tail (new epoch).
 - `AutoModelDeviceTest` needs the real relay (`v1.2.0+` with a valid
-  `auto.json`), `-e sdMediaPath`, `-e hdMediaPath`, and `-e uhdMediaPath`
-  pointing to SD, 1080p, and 2160p library files. It checks that `Auto` is
+  `auto.json` whose height-limited ranges cover the SD and 1080p files and
+  whose final `above` range covers the 2160p file), `-e sdMediaPath`,
+  `-e hdMediaPath`, and `-e uhdMediaPath` pointing to SD, 1080p, and 2160p
+  library files. It checks that `Auto` is
   advertised first (`auto == true`, `scaleFactor == null`, plain label), that a
   cleared preference defaults to and saves `Auto` while an existing saved model
   survives reconnect, that SD/HD/4K files play as plain `Auto · …` with
