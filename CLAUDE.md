@@ -44,7 +44,9 @@ Releases: Android `major.minor` versions follow the paired Upscale Relay server
 release (starting with `v1.2.0`; patch numbers may still differ for one-sided
 fixes). Bump `versionCode`/`versionName` in `app/build.gradle.kts`, add
 `release-notes/v<x.y.z>.md`, merge, then push a `v*` tag — `.github/workflows/
-release.yml` builds and publishes the signed APK with those notes.
+release.yml` builds and publishes the signed APK with those notes. The tag has
+to be `v` plus `versionName` exactly, or the workflow stops before building; a
+tag with a suffix (`v1.3.0-rc.1`) is published as a prerelease.
 
 ## Debugging on the device
 
