@@ -1,6 +1,10 @@
 package org.upscalerelay.android
 
 import android.content.Context
+import android.util.Log
+import androidx.datastore.core.CorruptionException
+import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -15,7 +19,22 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-private val Context.phaseThreeDataStore by preferencesDataStore(name = "phase_three")
+private val Context.phaseThreeDataStore by preferencesDataStore(
+    name = "phase_three",
+    corruptionHandler = emptyWhenCorrupt {
+        Log.w("RelaySettings", "the settings file was corrupt; starting from defaults: ${it.message}")
+    },
+)
+
+/**
+ * Replaces a corrupt settings file with an empty one. Without it the file
+ * reads as defaults but stays corrupt, and every later save fails.
+ */
+internal fun emptyWhenCorrupt(report: (CorruptionException) -> Unit): ReplaceFileCorruptionHandler<Preferences> =
+    ReplaceFileCorruptionHandler { error ->
+        report(error)
+        emptyPreferences()
+    }
 
 data class AppPreferences(
     val host: String = "192.168.0.115",
@@ -70,8 +89,8 @@ data class PlaybackProgress(
     val lastPlayedAtMillis: Long = 0L,
 )
 
-class AppPreferencesStore(context: Context) {
-    private val dataStore = context.applicationContext.phaseThreeDataStore
+class AppPreferencesStore internal constructor(private val dataStore: DataStore<Preferences>) {
+    constructor(context: Context) : this(context.applicationContext.phaseThreeDataStore)
 
     val values: Flow<AppPreferences> = dataStore.data
         .catch { error ->
