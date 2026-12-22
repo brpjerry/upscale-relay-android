@@ -491,10 +491,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 persistedLibraryPath = value.lastLibraryPath
                 if (firstLoad) {
                     applyRestoredSettings()
-                } else {
+                } else if (mutableUi.value.fileLoggingEnabled && !AppLog.active) {
                     // A log that stopped on a write error starts again once
                     // storage takes writes, which this stored change shows.
-                    syncFileLogging(mutableUi.value.fileLoggingEnabled)
+                    syncFileLogging(true, reopening = true)
                 }
                 if (firstLoad && !autoConnectAttempted) {
                     autoConnectAttempted = true
@@ -591,16 +591,20 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         syncFileLogging(value)
     }
 
-    /** Starts/stops the Documents log to match the preference (idempotent). */
-    private fun syncFileLogging(enabled: Boolean) {
+    /**
+     * Starts/stops the Documents log to match the preference (idempotent).
+     * [reopening] is an attempt nobody asked for: if it fails, the next one
+     * may work, and no error screen covers the video over it.
+     */
+    private fun syncFileLogging(enabled: Boolean, reopening: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO + actionErrors) {
             loggingMutex.withLock {
-                if (enabled == mutableUi.value.fileLoggingEnabled) configureFileLogging(enabled)
+                if (enabled == mutableUi.value.fileLoggingEnabled) configureFileLogging(enabled, reopening)
             }
         }
     }
 
-    private fun configureFileLogging(enabled: Boolean) {
+    private fun configureFileLogging(enabled: Boolean, reopening: Boolean) {
         if (enabled == AppLog.active) {
             mutableUi.update { it.copy(fileLoggingEnabled = enabled, logFileName = AppLog.currentFileName) }
             return
@@ -614,6 +618,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val logger = FileLogger.start(getApplication())
         AppLog.attach(logger)
         if (logger == null) {
+            if (reopening) return
             mutableUi.update {
                 it.copy(
                     fileLoggingEnabled = false,
