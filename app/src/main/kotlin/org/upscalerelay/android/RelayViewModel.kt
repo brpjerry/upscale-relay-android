@@ -489,7 +489,13 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 playbackPositions = value.playbackPositions
                 persistedLibraryPath = value.lastLibraryPath
-                if (firstLoad) applyRestoredSettings()
+                if (firstLoad) {
+                    applyRestoredSettings()
+                } else {
+                    // A log that stopped on a write error starts again once
+                    // storage takes writes, which this stored change shows.
+                    syncFileLogging(mutableUi.value.fileLoggingEnabled)
+                }
                 if (firstLoad && !autoConnectAttempted) {
                     autoConnectAttempted = true
                     // Opening the app is asking for the library: connect
