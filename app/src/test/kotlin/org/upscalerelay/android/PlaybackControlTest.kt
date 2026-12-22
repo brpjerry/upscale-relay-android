@@ -75,28 +75,46 @@ class PlaybackControlTest {
         control.togglePaused()
         control.togglePaused()
         assertEquals(listOf(true, false), player)
-        assertTrue(control.takesSeeks())
+        assertTrue(control.ready)
     }
 
     // Bugs caught: 0, False positives: 0
     @Test
     fun `seeks are taken only while a stream is there to seek in`() {
-        assertFalse("nothing published", control.takesSeeks())
+        assertFalse("nothing published", control.ready)
         for (state in SessionState.entries) {
             published = FakeSession(state)
             val seekable = state in setOf(
                 SessionState.BUFFERING, SessionState.SEEKING, SessionState.PLAYING, SessionState.PAUSED,
             )
-            assertEquals("$state", seekable, control.takesSeeks())
+            assertEquals("$state", seekable, control.ready)
         }
     }
 
     // Bugs caught: 0, False positives: 0
     @Test
-    fun `the next file plays after a paused one but keeps a pause made during the change`() {
-        assertFalse(pausedForNextFile(pausedNow = false, pausedBefore = false))
-        assertFalse(pausedForNextFile(pausedNow = true, pausedBefore = true))
-        assertTrue(pausedForNextFile(pausedNow = true, pausedBefore = false))
+    fun `the next file plays after a paused one`() {
+        control.pause()
+        control.fileChangeBegins()
+        assertFalse(control.pausedForNextFile())
+        control.play()
+        control.fileChangeBegins()
+        assertFalse(control.pausedForNextFile())
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a pause made while the next file is looked up holds it, even if the last one was paused`() {
+        control.fileChangeBegins()
+        control.pause()
+        assertTrue(control.pausedForNextFile())
+
+        // Paused already: leaving the app during the next change asks again.
+        control.fileChangeBegins()
+        control.pause()
+        assertTrue(control.pausedForNextFile())
+        control.play()
+        assertFalse("taken back", control.pausedForNextFile())
     }
 
     /** The next stream is ready: published, then started, as the view model does. */

@@ -19,18 +19,49 @@ internal class PlaybackControl(
     private val published: () -> PlaybackSession?,
     private val pausePlayer: (Boolean) -> Unit,
 ) {
+    private var pausedSinceFileChange = false
+
     private val stream: PlaybackSession?
         get() = published()?.takeIf { it.state.value.hasStream }
 
-    fun togglePaused() {
-        val paused = !ui.value.paused
+    /**
+     * Whether something is there to play or to seek in. If not, a play or
+     * pause waits for the stream being made, and a seek is dropped: that
+     * stream starts where the last one stopped.
+     */
+    val ready: Boolean
+        get() = ui.value.directLocalFallback || stream != null
+
+    fun togglePaused() = if (ui.value.paused) play() else pause()
+
+    /** Also counts when already paused: a file change under way then ends paused. */
+    fun pause() {
+        pausedSinceFileChange = true
+        if (!ui.value.paused) apply(paused = true)
+    }
+
+    fun play() {
+        if (ui.value.paused) apply(paused = false)
+    }
+
+    private fun apply(paused: Boolean) {
         ui.update { it.copy(paused = paused) }
-        val relay = stream
         // Pausing is always safe. Playing is not: without a stream, the player
         // may still hold the one a reconnect froze.
-        if (paused || relay != null || ui.value.directLocalFallback) pausePlayer(paused)
-        relay?.setPaused(paused)
+        if (paused || ready) pausePlayer(paused)
+        stream?.setPaused(paused)
     }
+
+    /** The search for the next or previous file begins. */
+    fun fileChangeBegins() {
+        pausedSinceFileChange = false
+    }
+
+    /**
+     * Whether the file found starts paused. A file change plays it even when
+     * the one before was paused, unless a pause came after the change began.
+     */
+    fun pausedForNextFile(): Boolean = ui.value.paused && pausedSinceFileChange
 
     /**
      * Hands a stream just published to the player ([load]) and starts it the
@@ -43,13 +74,4 @@ internal class PlaybackControl(
         pausePlayer(paused)
         session.startServerPlayback(paused)
     }
-
-    /** False while no stream can take a seek. The one being made starts where the last one stopped. */
-    fun takesSeeks(): Boolean = ui.value.directLocalFallback || stream != null
 }
-
-/**
- * Whether the next file starts paused. A file change plays it even when the
- * one before was paused ([pausedBefore]), unless a pause came after the change began.
- */
-internal fun pausedForNextFile(pausedNow: Boolean, pausedBefore: Boolean): Boolean = pausedNow && !pausedBefore

@@ -321,10 +321,14 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // Explicit policy: with background playback off, leaving the app
             // pauses; with it on, the foreground service keeps audio running
             // while the detached Surface parks video in the null vo.
-            // That goes for a video still opening or reconnecting too: it
-            // must not start playing behind another app.
+            // That goes for a video still opening or reconnecting too, and for
+            // one another app's sound has paused: none may start playing
+            // behind another app. A local file waits for the connection
+            // before it has a playingPath.
             val state = mutableUi.value
-            if (!state.backgroundPlayback && state.playingPath != null && !state.paused) togglePaused()
+            if (!state.backgroundPlayback && (state.playingPath != null || openingJob?.isActive == true)) {
+                setPaused(true)
+            }
         }
     }
     private val bridgeControls = object : PlaybackBridge.Controls {
@@ -1622,7 +1626,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (mutableUi.value.busy) return
         playbackRequests += 1
         openingJob = viewModelScope.launch(actionErrors) {
-            mutableUi.update { it.copy(busy = true, error = null) }
+            mutableUi.update { it.copy(busy = true, error = null, paused = false) }
             val currentController = connectionForAction()
             if (currentController == null || mutableUi.value.capabilities == null) {
                 mutableUi.value = mutableUi.value.copy(
@@ -1637,7 +1641,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 playingPath = uriValue,
                 localPlayback = true,
                 directLocalFallback = false,
-                paused = false,
                 seekPreviewSeconds = null,
                 seekTargetSeconds = null,
             )
@@ -1846,13 +1849,19 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }.also { job -> job.invokeOnCompletion { openRetryPending = false } }
     }
 
-    /** Also reached from the keyboard, headset and notification controls, at any point of an open or a reconnect. */
+    /** The play button, Space, K and the notification. A video still opening or reconnecting begins as asked. */
     fun togglePaused() {
-        if (mutableUi.value.playingPath == null) return
-        runPlaybackCatching { playback.togglePaused() }
+        if (mutableUi.value.playingPath != null) setPaused(!mutableUi.value.paused)
+    }
+
+    private fun setPaused(paused: Boolean) {
+        // The latest wish stands: getting the audio focus back must not undo it.
+        resumeOnFocusGain = false
+        runPlaybackCatching { if (paused) playback.pause() else playback.play() }
             .onFailure { error -> mutableUi.update { it.copy(error = error.message) } }
-        // A stream that began paused did not take the audio focus.
-        if (mediaSession != null && !mutableUi.value.paused) requestAudioFocus()
+        // A stream that began paused did not take the audio focus. One still
+        // being made takes it when it starts (startSystemMediaIntegration).
+        if (!paused && playback.ready) requestAudioFocus()
         // No metrics tick runs during a reconnect to turn the notification's button.
         updateMediaSession(mutableUi.value.mpvMetrics)
     }
@@ -1975,7 +1984,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             closePlayback()
             return
         }
-        val wasPaused = state.paused
+        playback.fileChangeBegins()
         autoAdvanceJob = viewModelScope.launch(actionErrors) {
             val next = adjacentFile(origin, forward = true)
             markWatched()
@@ -1984,18 +1993,18 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 closePlayback()
                 return@launch
             }
-            startAdjacentPlayback(next, wasPaused, "Playing next video")
+            startAdjacentPlayback(next, "Playing next video")
         }
     }
 
     /** A second "previous" at the start of a file, with auto-play on. */
     private fun playPreviousFile() {
         val origin = activeOrigin ?: return
-        val wasPaused = mutableUi.value.paused
+        playback.fileChangeBegins()
         autoAdvanceJob = viewModelScope.launch(actionErrors) {
             // No file before this one: the restart the first press did stands.
             val previous = adjacentFile(origin, forward = false) ?: return@launch
-            startAdjacentPlayback(previous, wasPaused, "Playing previous video")
+            startAdjacentPlayback(previous, "Playing previous video")
         }
     }
 
@@ -2033,12 +2042,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     /** Hands a button-initiated file change to the same restart auto-play uses. */
-    private suspend fun startAdjacentPlayback(file: AdjacentFile, wasPaused: Boolean, reason: String) {
+    private suspend fun startAdjacentPlayback(file: AdjacentFile, reason: String) {
         seekJob?.cancelAndJoin()
         seekJob = null
         metricsJob?.cancelAndJoin()
         metricsJob = null
-        startNextPlayback(file.origin, file.displayPath, file.local, wasPaused, reason)
+        startNextPlayback(file.origin, file.displayPath, file.local, reason)
     }
 
     fun previewSeek(seconds: Double) {
@@ -2058,7 +2067,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val prior = seekJob
         seekJob = viewModelScope.launch(actionErrors) {
             prior?.cancelAndJoin()
-            if (!playback.takesSeeks()) {
+            if (!playback.ready) {
                 // Reconnecting, or restarting for new settings: the seek bar
                 // goes back to where the next stream will start.
                 cancelSeekPreview()
@@ -2161,7 +2170,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // The library the user came from is still in memory, so it is
             // back on screen at once; tearing the session down and opening a
             // fresh control connection happen behind it.
-            mutableUi.update { it.copy(endpoint = null, playingPath = null) }
+            // The pause ends here too, not after the teardown: by then the next
+            // video may be opening, with a pause of its own.
+            mutableUi.update { it.copy(endpoint = null, playingPath = null, paused = false) }
             settingsJob?.cancelAndJoin()
             settingsJob = null
             openingJob?.cancelAndJoin()
@@ -2204,7 +2215,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     busy = false,
                     session = null,
-                    paused = false,
                     seeking = false,
                     seekPreviewSeconds = null,
                     seekTargetSeconds = null,
@@ -2790,9 +2800,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         if (state.directLocalFallback) return // the relay server is gone; stay on this file
+        playback.fileChangeBegins()
         autoAdvanceJob = viewModelScope.launch(actionErrors) {
             val next = adjacentFile(origin, forward = true) ?: return@launch
-            startNextPlayback(next.origin, next.displayPath, next.local, wasPaused = state.paused)
+            startNextPlayback(next.origin, next.displayPath, next.local)
         }
     }
 
@@ -2868,8 +2879,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         origin: PlaybackOrigin,
         displayPath: String,
         local: Boolean,
-        /** Whether the file being left was paused when this change began. */
-        wasPaused: Boolean,
         reason: String = "Playing next video",
     ) {
         AppLog.i(TAG, "$reason: '${displayPath.substringAfterLast('/')}'")
@@ -2889,7 +2898,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 // picture and model must not be shown as this file's.
                 session = null,
                 sessionDescription = "",
-                paused = pausedForNextFile(it.paused, wasPaused),
+                paused = playback.pausedForNextFile(),
                 seeking = false,
                 seekPreviewSeconds = null,
                 seekTargetSeconds = null,
@@ -2955,7 +2964,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             playing = !mutableUi.value.paused,
         )
         // A paused stream makes no sound, and taking the focus would stop
-        // whatever else is playing. Resuming takes it (togglePaused).
+        // whatever else is playing. Resuming takes it (setPaused).
         if (!mutableUi.value.paused) requestAudioFocus()
         runPlaybackCatching { PlaybackService.start(getApplication()) }
     }
@@ -2993,8 +3002,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
                     -> {
                         if (!mutableUi.value.paused) {
-                            resumeOnFocusGain = true
                             pauseForSystem()
+                            resumeOnFocusGain = true
                         }
                     }
                     AudioManager.AUDIOFOCUS_GAIN -> {
@@ -3022,13 +3031,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun pauseForSystem() {
-        val state = mutableUi.value
-        if (state.playingPath != null && !state.paused) togglePaused()
+        if (mutableUi.value.playingPath != null) setPaused(true)
     }
 
     private fun resumeForSystem() {
-        val state = mutableUi.value
-        if (state.playingPath != null && state.paused) togglePaused()
+        if (mutableUi.value.playingPath != null) setPaused(false)
     }
 
     /**
