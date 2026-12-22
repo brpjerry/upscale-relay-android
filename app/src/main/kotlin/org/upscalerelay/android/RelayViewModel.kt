@@ -1861,7 +1861,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { error -> mutableUi.update { it.copy(error = error.message) } }
         // A stream that began paused did not take the audio focus. One still
         // being made takes it when it starts (startSystemMediaIntegration).
-        if (!paused && playback.ready) requestAudioFocus()
+        if (!paused && mediaSession != null && playback.ready) requestAudioFocus()
         // No metrics tick runs during a reconnect to turn the notification's button.
         updateMediaSession(mutableUi.value.mpvMetrics)
     }
