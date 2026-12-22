@@ -47,7 +47,7 @@ hardware decoder and would burn battery in software.
 
 ## Building
 
-Prerequisites: JDK 17, Android SDK 37, and a physical arm64 device. For
+Prerequisites: JDK 17, Android SDK 37.1, and a physical arm64 device. For
 command-line builds, expose the JDK through `JAVA_HOME` (or put `java` on
 `PATH`) and expose the Android SDK through `ANDROID_HOME`,
 `ANDROID_SDK_ROOT`, or an `sdk.dir` entry in `local.properties`.
