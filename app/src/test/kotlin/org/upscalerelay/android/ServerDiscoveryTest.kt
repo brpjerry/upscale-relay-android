@@ -8,8 +8,9 @@ import org.junit.Test
 class ServerDiscoveryTest {
     private val network = FakeDirectory()
     private val delayed = mutableListOf<() -> Unit>()
+    private val waits = mutableListOf<Long>()
     private val warnings = mutableListOf<String>()
-    private val discovery = ServerDiscovery(network, { _, action -> delayed += action }, { warnings += it })
+    private val discovery = ServerDiscovery(network, { millis, action -> waits += millis; delayed += action }, { warnings += it })
 
     // Bugs caught: 0, False positives: 0
     @Test
@@ -61,11 +62,25 @@ class ServerDiscoveryTest {
             assertTrue("no end to the retries", attempts <= 20)
         }
         assertEquals(ServerDiscovery.MAX_ATTEMPTS, attempts)
+        assertTrue("each wait is longer than the last: $waits", waits.first() > 0 && waits.zipWithNext().all { (a, b) -> a < b })
         assertEquals(listOf("den"), discovery.servers.value.map { it.serviceName })
 
         network.announce("broken")
         network.answer("192.0.2.11", 8590)
         assertEquals("a later announcement is taken", listOf("den", "broken"), discovery.servers.value.map { it.serviceName })
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a retry that comes due during another lookup waits for it`() {
+        discovery.start()
+        network.announce("broken")
+        network.fail()
+        network.announce("den")
+        elapse()
+        assertEquals(listOf("den"), network.lookups)
+        network.answer("192.0.2.10", 8590)
+        assertEquals(listOf("broken"), network.lookups)
     }
 
     // Bugs caught: 0, False positives: 0
@@ -154,7 +169,8 @@ class ServerDiscoveryTest {
 
         override fun resolve(service: FoundService, onResolved: (host: String?, port: Int) -> Unit, onFailed: (Int) -> Unit) {
             if (refuse) throw IllegalStateException("NSD is not there")
-            check(pending.isEmpty()) { "NsdManager resolves one service at a time" }
+            // Not check(): discovery takes a RuntimeException for a refused lookup.
+            assertTrue("NsdManager resolves one service at a time", pending.isEmpty())
             pending += Lookup(service.name, onResolved, onFailed)
         }
 
