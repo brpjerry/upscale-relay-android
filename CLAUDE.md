@@ -314,6 +314,15 @@ tag with a suffix (`v1.3.0-rc.1`) is published as a prerelease.
   `session` and `sessionDescription` until the next file publishes, and
   progress saves and the end-of-file mark skip it: `activeOrigin` is the
   next file by then, while mpv still reports the old one.
+- **Play and pause go through `PlaybackControl`, never to the controller
+  directly.** A press can come at any moment (Space, a headset, the
+  notification, leaving the app), also while a file opens, a reconnect runs or
+  the next file loads. `ui.paused` always holds what the user wants. Only a
+  published stream (`streamOpenedWith` set and `SessionState.hasStream`) is
+  told at once; one still being made reads it in `PlaybackControl.start`,
+  which every path that publishes a relay session reaches through
+  `startStream`. Do not suspend between publishing and that call, or a pause
+  can fall in between. A seek while no stream is published is dropped.
 - **Settings are saved through `persist` and read back once.** `SaveQueue` runs
   every save in the order it was asked for and turns a failed one into a log
   line and one toast; a save launched on its own can land out of order, and

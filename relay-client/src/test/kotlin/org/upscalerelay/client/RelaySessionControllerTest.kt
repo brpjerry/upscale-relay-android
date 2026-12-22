@@ -141,6 +141,58 @@ class RelaySessionControllerTest {
         }
     }
 
+    // Bugs caught: 0, False positives: 0
+    @Test(timeout = 20_000)
+    fun `a stream started paused stays paused when its first frame shows, until it is played`() = runBlocking {
+        val media = FakeMedia(ackDelayMillis = 0)
+        val control = FakeControl(media.port)
+        val controller = controller(control)
+        try {
+            controller.connect(display)
+            connect(controller.preparePlayback("show.mkv", display)).use {
+                controller.startServerPlayback(paused = true)
+                assertEquals(listOf("play", "pause"), control.sentTypes("play", "pause"))
+                controller.markRendering()
+                assertEquals(SessionState.PAUSED, controller.state.value)
+
+                controller.setPaused(true)
+                assertEquals("already paused: nothing to send", 2, control.sentTypes("play", "pause").size)
+                controller.setPaused(false)
+                assertEquals(listOf("play", "pause", "play"), control.sentTypes("play", "pause"))
+                assertEquals(SessionState.PLAYING, controller.state.value)
+            }
+            assertNull(controller.failure.value)
+        } finally {
+            controller.close()
+            media.close()
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test(timeout = 20_000)
+    fun `play, pause and seek without a stream say why and leave the connection usable`() = runBlocking {
+        val media = FakeMedia(ackDelayMillis = 0)
+        val controller = controller(FakeControl(media.port))
+        try {
+            controller.connect(display)
+            val refusals = listOf(
+                runCatching { controller.setPaused(true) },
+                runCatching { controller.setPaused(false) },
+                runCatching { controller.seek(targetPts = 1_000) },
+                runCatching { controller.startServerPlayback() },
+            ).map { it.exceptionOrNull()?.message.orEmpty() }
+            // These reach the player's error screen when nothing upstream caught them.
+            refusals.forEach { assertTrue(it, it.startsWith("The video is ")) }
+            assertNull(controller.failure.value)
+            assertEquals(SessionState.BROWSING, controller.state.value)
+            controller.preparePlayback("show.mkv", display)
+            assertEquals(SessionState.BUFFERING, controller.state.value)
+        } finally {
+            controller.close()
+            media.close()
+        }
+    }
+
     private fun controller(control: FakeControl) = RelaySessionController(
         host = "127.0.0.1",
         port = 8590,
@@ -348,6 +400,10 @@ class RelaySessionControllerTest {
 
         /** The last message of [type] the client sent. */
         fun sent(type: String): JsonObject = messages.last { it["type"]?.jsonPrimitive?.content == type }
+
+        /** The types of the messages sent so far, in order, of those in [types]. */
+        fun sentTypes(vararg types: String): List<String> =
+            messages.mapNotNull { it["type"]?.jsonPrimitive?.content }.filter { it in types }
 
         override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
             this.request = request
