@@ -59,13 +59,11 @@ class PlayerSizeDeviceTest {
     fun aStreamMadeForASmallerPlayerIsMadeAnewOnceInSight() = withPlayer { scenario, model, full ->
         val display = model.ui.value.display
         val algorithm = model.ui.value.capabilities!!.resizeAlgorithms.first { it.isNotEmpty() }
-        onMain {
-            model.updateDisplaySize(display.width / 2, display.height / 2)
-            model.setResizeAlgorithm(algorithm)
-        }
+        onMain { model.updateDisplaySize(display.width / 2, display.height / 2) }
+        keepsPlaying(full, model, "shrinking")
+        onMain { model.setResizeAlgorithm(algorithm) }
         val small = playing(model, after = full)
         assertTrue("${small.size()} is smaller than ${full.size()}", small.downlinkWidth < full.downlinkWidth)
-        keepsPlaying(small, model, "shrinking")
 
         onMain { model.updateDisplaySize(display.width, display.height) }
         scenario.onActivity { it.moveTaskToBack(true) }
