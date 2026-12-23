@@ -5,6 +5,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -42,6 +43,9 @@ class FakeRelay(
 
     /** Control connections that said hello. */
     val hellos = AtomicInteger()
+
+    /** How many of the next ones to hang up on instead of answering. */
+    val lostHellos = AtomicInteger()
 
     /** "path|cursor|sort" for every library request, in arrival order. */
     val libraryRequests = CopyOnWriteArrayList<String>()
@@ -171,6 +175,7 @@ class FakeRelay(
         val reply = when (type) {
             "hello" -> {
                 hellos.incrementAndGet()
+                if (lostHellos.getAndUpdate { maxOf(0, it - 1) } > 0) throw IOException("hung up")
                 capabilities()
             }
             "open_session" -> {

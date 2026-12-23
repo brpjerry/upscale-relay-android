@@ -177,6 +177,16 @@ class AuditFixesDeviceTest {
             await("the server's file is refused", model) { !it.busy && it.error != null }
             assertEquals("the open and the listing share one connection", hellos + 1, relay.hellos.get())
 
+            // The listing's connection fails; the open then makes its own.
+            relay.lostHellos.set(1)
+            onMain {
+                model.closePlayback()
+                model.setLibrarySort(sort)
+                model.openFile(child(model, "show.mkv"))
+            }
+            awaitOpen(4) { model.ui.value }
+            await("the server's file is refused again", model) { !it.busy && it.error != null }
+
             onMain { model.closePlayback() }
             await("closing alone ends usable", model, 30_000) {
                 it.playingPath == null && !it.busy && it.sessionState == SessionState.BROWSING

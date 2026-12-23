@@ -2182,6 +2182,19 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Ends the open in flight, if any. Only that one: another can start while
+     * this waits. onCleared joins the caller and no longer finds the job, so
+     * its cancellation must not cut the wait short.
+     */
+    private suspend fun retireOpen() = withContext(NonCancellable) {
+        val open = openingJob
+        openingJob = null
+        settingsJob?.cancelAndJoin()
+        settingsJob = null
+        open?.cancelAndJoin()
+    }
+
     fun closePlayback() {
         AppLog.i(TAG, "close playback at %.1fs".format(mutableUi.value.mpvMetrics.positionSeconds))
         val closing = closingJob
@@ -2194,12 +2207,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // The pause ends here too, not after the teardown: by then the next
             // video may be opening, with a pause of its own.
             mutableUi.update { it.copy(endpoint = null, playingPath = null, paused = false) }
-            // Only the open in flight now: another can start while this waits.
-            val openBefore = openingJob
-            openingJob = null
-            settingsJob?.cancelAndJoin()
-            settingsJob = null
-            openBefore?.cancelAndJoin()
+            retireOpen()
             closing?.join()
             backgroundConnectJob?.cancelAndJoin()
             val host = mutableUi.value.host.trim()
@@ -2306,12 +2314,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (resumePendingPlayback("retry")) return
         if (closingJob?.isActive == true) return
         closingJob = viewModelScope.launch(actionErrors) {
-            // Only the open in flight now: another can start while this waits.
-            val openBefore = openingJob
-            openingJob = null
-            settingsJob?.cancelAndJoin()
-            settingsJob = null
-            openBefore?.cancelAndJoin()
+            retireOpen()
             activeOrigin = null
             streamOpenedWith = null
             reconnectExhausted = false
@@ -2389,6 +2392,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         // The open in flight reconnects and tries again.
                         if (openRetryPending && failure.kind.recoverable) return@collectLatest
                         if (maybeAutoResume(failure)) return@collectLatest
+                        // An open ends its own loading state. The connection
+                        // that failed may not even have been made for it.
+                        val opening = openingJob?.isActive == true
                         if (mutableUi.value.playingPath == null && failure.kind.recoverable) {
                             // Losing the connection behind the library is not
                             // news. Re-make it if it had been up (the event
@@ -2399,10 +2405,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             if (established) {
                                 reconnectQuietly("connection lost", connectionKnownDead = true)
                             }
-                            mutableUi.update { it.copy(busy = false) }
+                            mutableUi.update { it.copy(busy = opening && it.busy) }
                             return@collectLatest
                         }
-                        mutableUi.update { it.copy(error = failureMessage(failure), busy = false) }
+                        mutableUi.update { it.copy(error = failureMessage(failure), busy = opening && it.busy) }
                     }
                 }
             }
