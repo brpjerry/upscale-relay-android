@@ -144,6 +144,7 @@ class MainActivity : ComponentActivity() {
         )
         getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, mainHandler)
         reportDisplayHdr()
+        reportPlayerWindow()
         setContent { RelayApp(viewModel, inPictureInPicture) }
         lifecycleScope.launch {
             viewModel.ui.collectLatest { state ->
@@ -246,7 +247,22 @@ class MainActivity : ComponentActivity() {
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         inPictureInPicture = isInPictureInPictureMode
+        reportPlayerWindow()
     }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        reportPlayerWindow()
+    }
+
+    /** Android calls the two above before it lays the window out at its new size. */
+    private fun reportPlayerWindow() = viewModel.updatePlayerWindow(
+        when {
+            isInPictureInPictureMode -> PlayerWindow.PICTURE_IN_PICTURE
+            isInMultiWindowMode -> PlayerWindow.MULTI_WINDOW
+            else -> PlayerWindow.FULL_SCREEN
+        },
+    )
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val state = viewModel.ui.value
