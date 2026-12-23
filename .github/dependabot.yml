@@ -4,6 +4,11 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    # These all edit neighboring lines of gradle/libs.versions.toml, so apart
+    # they conflict with each other. A major version still gets its own PR.
+    groups:
+      gradle-minor-and-patch:
+        update-types: [minor, patch]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
