@@ -14,6 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
@@ -48,7 +49,8 @@ class SecondStartDeviceTest {
             application.registerActivityLifecycleCallbacks(watcher)
             try {
                 // The command from the README.
-                shell("am start -W -n ${application.packageName}/${MainActivity::class.java.name}")
+                val answer = shell("am start -W -n ${application.packageName}/${MainActivity::class.java.name}")
+                assertTrue(answer, "Status: ok" in answer)
                 instrumentation.waitForIdleSync()
                 assertEquals("activities made by the second start", emptyList<Activity>(), created.toList())
                 assertEquals(Lifecycle.State.RESUMED, scenario.state)
@@ -88,10 +90,9 @@ class SecondStartDeviceTest {
         }
     }
 
-    private fun shell(command: String) {
+    private fun shell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(instrumentation.uiAutomation.executeShellCommand(command))
-            .use { it.readBytes() }
-    }
+            .use { it.readBytes().decodeToString() }
 
     private open class NoCallbacks : Application.ActivityLifecycleCallbacks {
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
