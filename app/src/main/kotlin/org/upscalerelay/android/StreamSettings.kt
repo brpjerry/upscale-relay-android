@@ -19,7 +19,7 @@ internal data class StreamSettings(
     val fitMode: String,
     val resizeAlgorithm: String,
     val tenBitVideo: Boolean,
-    /** The size it was made to fit; only a clearly larger player restarts it ([clearlySmaller]). */
+    /** The size it was made to fit. No setting: only a clearly larger player restarts it ([playerOutgrew]). */
     val display: DisplaySize,
 )
 
@@ -58,11 +58,11 @@ internal fun RelayUiState.settingsRestartNeeded(openedWith: StreamSettings?, dec
         wanted.fitMode != openedWith.fitMode ||
         wanted.resizeAlgorithm != openedWith.resizeAlgorithm ||
         wanted.model != openedWith.model ||
-        (wanted.tenBitVideo != openedWith.tenBitVideo && tenBitVideoChangesStream(decodesMain10)) ||
-        playerOutgrew(openedWith)
+        (wanted.tenBitVideo != openedWith.tenBitVideo && tenBitVideoChangesStream(decodesMain10))
 }
 
-private fun RelayUiState.playerOutgrew(openedWith: StreamSettings): Boolean {
+/** Whether the stream [openedWith] was made for a clearly smaller player than there is now. */
+internal fun RelayUiState.playerOutgrew(openedWith: StreamSettings): Boolean {
     val picture = session?.let { DisplaySize(it.downlinkWidth, it.downlinkHeight) } ?: return false
     return clearlySmaller(openedWith.display, display, picture, cover = fitMode == "cover")
 }

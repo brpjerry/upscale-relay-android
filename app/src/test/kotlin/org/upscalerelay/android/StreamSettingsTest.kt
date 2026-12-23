@@ -84,12 +84,14 @@ class StreamSettingsTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
-    fun `a stream made for half the screen restarts once the player has all of it`() {
+    fun `a stream made for half the screen is too small once the player has all of it`() {
         val opened = settings().copy(display = DisplaySize(1470, 1848))
-        assertFalse("still in that half", playing(opened = opened).restarts(opened))
-        assertTrue(playing(opened = opened) { copy(display = DisplaySize(2960, 1848)) }.restarts(opened))
+        assertFalse("still in that half", playing(opened = opened).playerOutgrew(opened))
+        val enlarged = playing(opened = opened) { copy(display = DisplaySize(2960, 1848)) }
+        assertTrue(enlarged.playerOutgrew(opened))
+        assertFalse("a size is no setting", enlarged.restarts(opened))
         val full = settings()
-        assertFalse("smaller again", playing(opened = full) { copy(display = opened.display) }.restarts(full))
+        assertFalse("smaller again", playing(opened = full) { copy(display = opened.display) }.playerOutgrew(full))
     }
 
     @Test

@@ -5,10 +5,12 @@ import android.app.PictureInPictureParams
 import android.content.Intent
 import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -19,7 +21,7 @@ import org.upscalerelay.protocol.LibraryNode
 import org.upscalerelay.protocol.SessionInfo
 
 /**
- * A stream made in Picture-in-Picture has the size of the full player. Needs
+ * Which size a stream is made for, and when a new size makes it anew. Needs
  * an unlocked device and a relay: `-e auditMediaPath <library file>`,
  * `-e auditHost`, `-e auditPort` when it is not 8590, and `-e auditTier` for a
  * quality it can make.
@@ -33,7 +35,47 @@ class PlayerSizeDeviceTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
-    fun aStreamMadeInPictureInPictureFitsTheFullPlayer() {
+    fun aStreamMadeInPictureInPictureFitsTheFullPlayer() = withPlayer { scenario, model, full ->
+        scenario.onActivity {
+            assertTrue(it.enterPictureInPictureMode(PictureInPictureParams.Builder().build()))
+        }
+        await("Picture-in-Picture", model) { it.playerWindow == PlayerWindow.PICTURE_IN_PICTURE }
+        keepsPlaying(full, model, "entering")
+
+        // Any new session will do: a reconnect and the next file ask for their size the same way.
+        val algorithm = model.ui.value.capabilities!!.resizeAlgorithms.first { it.isNotEmpty() }
+        onMain { model.setResizeAlgorithm(algorithm) }
+        val inPip = playing(model, after = full)
+        assertEquals("made in Picture-in-Picture", full.size(), inPip.size())
+
+        comeBack()
+        await("full screen", model) { it.playerWindow == PlayerWindow.FULL_SCREEN }
+        keepsPlaying(inPip, model, "leaving")
+    }
+
+    /** As after split screen. The new stream needs a Surface, so it waits until the player is on screen. */
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun aStreamMadeForASmallerPlayerIsMadeAnewOnceInSight() = withPlayer { scenario, model, full ->
+        val display = model.ui.value.display
+        val algorithm = model.ui.value.capabilities!!.resizeAlgorithms.first { it.isNotEmpty() }
+        onMain {
+            model.updateDisplaySize(display.width / 2, display.height / 2)
+            model.setResizeAlgorithm(algorithm)
+        }
+        val small = playing(model, after = full)
+        assertTrue("${small.size()} is smaller than ${full.size()}", small.downlinkWidth < full.downlinkWidth)
+        keepsPlaying(small, model, "shrinking")
+
+        onMain { model.updateDisplaySize(display.width, display.height) }
+        scenario.onActivity { it.moveTaskToBack(true) }
+        keepsPlaying(small, model, "growing out of sight")
+        comeBack()
+        assertEquals(full.size(), playing(model, after = small).size())
+    }
+
+    /** Runs [body] with a server video playing in full screen, sound going on in the background. */
+    private fun withPlayer(body: (ActivityScenario<MainActivity>, RelayViewModel, SessionInfo) -> Unit) {
         check(context.packageName.endsWith(".debug")) {
             "Build with -PcoinstallDebug=true before running the device tests"
         }
@@ -52,6 +94,7 @@ class PlayerSizeDeviceTest {
                     model.setHost(host!!)
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
+                    model.setBackgroundPlayback(true)
                     model.setResizeAlgorithm("")
                     model.setModel("passthrough")
                     model.setQualityTier(arguments.getString("auditTier") ?: "hevc-qp18")
@@ -59,28 +102,7 @@ class PlayerSizeDeviceTest {
                 }
                 await("connect", model, 30_000) { it.sessionState == SessionState.BROWSING && !it.busy }
                 onMain { model.openFile(LibraryNode(LibraryNode.Type.FILE, path!!.substringAfterLast('/'), path)) }
-                val full = playing(model, after = null)
-
-                scenario.onActivity {
-                    assertTrue(it.enterPictureInPictureMode(PictureInPictureParams.Builder().build()))
-                }
-                await("Picture-in-Picture", model) { it.playerWindow == PlayerWindow.PICTURE_IN_PICTURE }
-                SystemClock.sleep(SETTLE_MILLIS)
-                assertEquals("entering reloads nothing", full.sessionId, model.ui.value.session?.sessionId)
-
-                // Any new session will do: a reconnect and the next file ask for their size the same way.
-                val algorithm = model.ui.value.capabilities!!.resizeAlgorithms.first { it.isNotEmpty() }
-                onMain { model.setResizeAlgorithm(algorithm) }
-                val inPip = playing(model, after = full)
-                assertEquals("made in Picture-in-Picture", full.size(), inPip.size())
-
-                context.startActivity(
-                    Intent(context, MainActivity::class.java)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
-                )
-                await("full screen", model) { it.playerWindow == PlayerWindow.FULL_SCREEN }
-                SystemClock.sleep(SETTLE_MILLIS)
-                assertEquals("leaving reloads nothing", inPip.sessionId, model.ui.value.session?.sessionId)
+                body(scenario, model, playing(model, after = null))
 
                 onMain { model.closePlayback() }
                 await("close", model, 60_000) {
@@ -92,10 +114,28 @@ class PlayerSizeDeviceTest {
                 preferences.setHost(original.host)
                 preferences.setPort(original.port)
                 preferences.setAutoPlayNext(original.autoPlayNext)
+                preferences.setBackgroundPlayback(original.backgroundPlayback)
                 preferences.setResizeAlgorithm(original.resizeAlgorithm)
                 preferences.setModel(original.model)
                 preferences.setQualityTier(original.qualityTier)
             }
+        }
+    }
+
+    private fun comeBack() = context.startActivity(
+        Intent(context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+    )
+
+    /** [session] goes on undisturbed for longer than the player waits before it restarts a stream. */
+    private fun keepsPlaying(session: SessionInfo, model: RelayViewModel, label: String) {
+        val end = SystemClock.elapsedRealtime() + SETTLE_MILLIS
+        while (SystemClock.elapsedRealtime() < end) {
+            val state = model.ui.value
+            assertEquals("$label reloads nothing", session, state.session)
+            assertNull("$label restarts nothing", state.reconnecting)
+            assertNull(label, state.error)
+            SystemClock.sleep(20)
         }
     }
 

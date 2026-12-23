@@ -315,6 +315,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             appInForeground = true
             // In case it could not start before, for example without Wi-Fi.
             discovery.start()
+            restartIfPlayerGrew()
             // Sleeping kills the control socket. Whatever died while we were
             // away is re-made here — playback first, then the browse
             // connection. (When the failure is detected only after wake, the
@@ -717,7 +718,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Replaces a stream made for a clearly smaller window (split screen) once
      * the player has kept its new size for a moment: not at every step while
-     * the user drags the divider.
+     * the user drags the divider. A size is no reason to start a stream that
+     * failed or ended, though.
      */
     private fun restartIfPlayerGrew() {
         resizeJob?.cancel()
@@ -725,9 +727,16 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         resizeJob = viewModelScope.launch(actionErrors) {
             delay(PLAYER_RESIZE_SETTLE_MILLIS)
             awaitOpens(restarts = true)
-            // No stream is there after a failed reconnect; a new size is no
-            // reason to try again.
-            if (streamOpenedWith != null) maybeRestartActiveSession()
+            // An interrupted connection first settles whether the stream stays.
+            controller?.resuming?.first { !it }
+            // Out of sight the new stream would wait for a Surface, and the
+            // sound with it. onStart asks again.
+            if (!appInForeground || closingJob?.isActive == true) return@launch
+            val state = mutableUi.value
+            if (state.directLocalFallback || !playback.ready || state.playerState == MpvPlaybackState.ENDED) return@launch
+            val origin = activeOrigin ?: return@launch
+            if (streamOpenedWith?.let(state::playerOutgrew) != true) return@launch
+            restartActiveSession(origin, "a larger player", "Loading a larger picture")
         }
     }
 
@@ -2767,8 +2776,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun awaitOpens(restarts: Boolean = false) {
         while (true) {
-            val inFlight = listOfNotNull(openingJob, reconnectJob, autoAdvanceJob, restartJob.takeIf { restarts })
-                .firstOrNull { it.isActive } ?: return
+            val restarting = if (restarts) listOf(settingsJob, restartJob) else emptyList()
+            val inFlight = (listOf(openingJob, reconnectJob, autoAdvanceJob) + restarting)
+                .firstOrNull { it?.isActive == true } ?: return
             inFlight.join()
         }
     }
@@ -2786,10 +2796,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         // (resumePendingPlayback), which reads the settings chosen by then; a
         // restart now would only fail into an error nobody is looking at.
         if (pendingFailure != null && !appInForeground) return
-        val decodesMain10 = decodesHevcMain10(state.display)
-        if (!state.settingsRestartNeeded(streamOpenedWith, decodesMain10)) return
-        val onlyLarger = streamOpenedWith?.copy(display = state.display)
-            ?.let { !state.settingsRestartNeeded(it, decodesMain10) } == true
+        if (!state.settingsRestartNeeded(streamOpenedWith, decodesHevcMain10(state.display))) return
+        restartActiveSession(origin, "changed playback settings", "Applying playback settings")
+    }
+
+    /** [cause] is for the log, [status] for the screen. */
+    private fun restartActiveSession(origin: PlaybackOrigin, cause: String, status: String) {
         streamOpenedWith = null
         val prior = restartJob
         restartJob = viewModelScope.launch(actionErrors) {
@@ -2799,10 +2811,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             metricsJob?.cancelAndJoin()
             metricsJob = null
             val position = mutableUi.value.userPositionSeconds()
-            val cause = if (onlyLarger) "a larger player" else "changed playback settings"
             AppLog.i(TAG, "restarting session for $cause at %.1fs".format(position))
-            val reason = if (onlyLarger) "Loading a larger picture" else "Applying playback settings"
-            mutableUi.update { it.copy(reconnecting = ReconnectStatus(reason), error = null) }
+            mutableUi.update { it.copy(reconnecting = ReconnectStatus(status), error = null) }
             try {
                 restartPlayback(origin, position)
                 // A failed reconnect may have left one for the next foreground
@@ -3795,7 +3805,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         private const val DRIFT_RESYNC_COOLDOWN_MILLIS = 15_000L
 
         /** How long the player keeps a new size before the stream is made anew for it. */
-        const val PLAYER_RESIZE_SETTLE_MILLIS = 1_500L
+        private const val PLAYER_RESIZE_SETTLE_MILLIS = 1_500L
 
         /** Keeps a display that flips back and forth (or a reload that fails) from reloading on a loop. */
         private const val HDR_RELOAD_COOLDOWN_MILLIS = 10_000L

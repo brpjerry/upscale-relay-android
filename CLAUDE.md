@@ -508,7 +508,8 @@ is specific to this app.
   size. Only a full screen player waits for landscape before it opens; beside
   another app the window never turns. A stream made for a clearly smaller
   window restarts once the player has kept a larger size for 1.5 s
-  (`restartIfPlayerGrew`); a shrinking one never does.
+  (`restartIfPlayerGrew`), but only in the foreground, as the new stream
+  needs a Surface. A shrinking one never does, nor one that failed or ended.
 - **Picture-in-Picture never stops the Activity**, so `ProcessLifecycleOwner`'s
   `onStart`/`onStop` do not see it. Anything that has to react to the player
   going away belongs on the metrics loop or the Surface callbacks, not on a
