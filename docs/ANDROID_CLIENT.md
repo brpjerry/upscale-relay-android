@@ -685,10 +685,15 @@ the same day.
   raise the device-side equivalent. Warm-up buffering after session start or
   restart is excluded.
 - **Log hygiene.** Forwarded mpv log lines have URLs redacted (media URLs
-  embed file paths), and the client logs failure kinds/exception types
-  rather than message bodies. No credentials exist yet to store.
-- **Pairing/authorization.** Deferred, as scoped: the server implements no
-  pairing or authentication; protocol v1 remains cleartext on a trusted LAN.
+  embed file paths) and bearer tokens too, and the client logs failure
+  kinds/exception types rather than message bodies.
+- **Pairing/authorization.** Deferred then, since the server had none. Added
+  in December 2026 (PROTOCOL.md §7.1): a server started with
+  `--require-pairing` turns the app away, and the app asks for the six-digit
+  code where the server is chosen. The credential it gets for it is kept per
+  host and port in `noBackupFilesDir`, outside the settings and their backup.
+  Traffic remains cleartext, so pairing keeps devices out but does not protect
+  against someone who can listen on the network.
 
 ### Desktop parity audit (2026-07-17)
 

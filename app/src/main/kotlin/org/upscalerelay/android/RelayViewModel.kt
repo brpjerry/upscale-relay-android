@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.net.Uri
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
@@ -55,18 +56,22 @@ import kotlinx.serialization.json.put
 import org.upscalerelay.client.FailureDetail
 import org.upscalerelay.client.FailureKind
 import org.upscalerelay.client.MediaStalledException
+import org.upscalerelay.client.PairingRequiredException
 import org.upscalerelay.client.PlaybackEndpoint
 import org.upscalerelay.client.PlayerBufferSnapshot
+import org.upscalerelay.client.RelayHttpStatusException
 import org.upscalerelay.client.RelayServerException
 import org.upscalerelay.client.RelaySessionController
 import org.upscalerelay.client.SessionState
 import org.upscalerelay.client.TeardownUnconfirmedException
 import org.upscalerelay.client.TransportStats
 import org.upscalerelay.client.classifyFailure
+import org.upscalerelay.client.pairWithServer
 import org.upscalerelay.demux.AndroidMediaSource
 import org.upscalerelay.demux.LocalDocumentHttpServer
 import org.upscalerelay.demux.LocalDocumentBrowser
 import org.upscalerelay.demux.LocalDocumentEntry
+import org.upscalerelay.player.mpv.MediaAuthorization
 import org.upscalerelay.player.mpv.MpvMetrics
 import org.upscalerelay.player.mpv.MpvPlaybackState
 import org.upscalerelay.player.mpv.MpvPlayerEngine
@@ -134,6 +139,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private var sessionStartedAt: Instant? = null
     private var playerVersions: Map<String, String> = emptyMap()
     private val preferences = AppPreferencesStore(application)
+
+    private val pairedServers = PairedServers(application.noBackupFilesDir.resolve("paired-servers.json"))
 
     // Outlives the ViewModel, so a change made just before leaving is still saved.
     private val saves = SaveQueue(CoroutineScope(Dispatchers.IO), ::reportFailedSave)
@@ -1282,6 +1289,69 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Pairs with the server that asked for it, then connects. A refused code
+     * leaves the request standing with the server's words. [code] is a secret
+     * while it lasts: never log it or keep it in the state.
+     */
+    fun pair(code: String) {
+        val request = mutableUi.value.pairingHere ?: return
+        if (mutableUi.value.busy || openingJob?.isActive == true || closingJob?.isActive == true) return
+        mutableUi.update { it.copy(busy = true, error = null) }
+        openingJob = viewModelScope.launch(actionErrors) {
+            runPlaybackCatching { pairWithServer(request.host, request.port, code, deviceName()) }
+                .onSuccess { credential ->
+                    AppLog.i(TAG, "paired with ${request.host}:${request.port}")
+                    withContext(Dispatchers.IO) {
+                        runPlaybackCatching { pairedServers.remember(request.host, request.port, credential) }
+                    }.onFailure { error -> reportFailedSave(error, first = true) }
+                }
+                .onFailure { error ->
+                    // No pairing there any more: it lets everyone in.
+                    if ((error as? RelayHttpStatusException)?.status == 404) return@onFailure
+                    AppLog.i(TAG, "pairing with ${request.host}:${request.port} failed: ${classifyFailure(error)}")
+                    val message = when {
+                        error is RelayServerException -> error.serverMessage
+                        error is RelayHttpStatusException || !classifyFailure(error).recoverable -> error.message
+                        else -> null
+                    } ?: "Could not reach the server at ${request.host}:${request.port}."
+                    mutableUi.update {
+                        it.copy(busy = false, pairing = request.copy(message = message, codeRefused = true))
+                    }
+                    return@launch
+                }
+            quietConnectJob?.cancelAndJoin()
+            backgroundConnectJob?.join()
+            connectInternal(request.host, request.port)
+        }
+    }
+
+    /** What the server's owner sees in its list of paired devices. */
+    private fun deviceName(): String =
+        Settings.Global.getString(getApplication<Application>().contentResolver, Settings.Global.DEVICE_NAME)
+            ?.takeIf(String::isNotBlank) ?: Build.MODEL
+
+    private suspend fun newController(host: String, port: Int): RelaySessionController {
+        val credential = withContext(Dispatchers.IO) { pairedServers.credentialFor(host, port) }
+        return RelaySessionController(host, port, attachmentCacheRoot, credential)
+    }
+
+    /** Has the screens where a server is chosen ask for its code. */
+    private suspend fun askToPair(host: String, port: Int): PairingRequest {
+        val paired = withContext(Dispatchers.IO) { pairedServers.credentialFor(host, port) } != null
+        val request = PairingRequest(
+            host,
+            port,
+            message = if (paired) {
+                "This server no longer accepts this tablet. Pair it again."
+            } else {
+                PairingRequiredException.TEXT
+            },
+        )
+        mutableUi.update { it.copy(pairing = request) }
+        return request
+    }
+
+    /**
      * Opens a fresh control connection.
      *
      * When the library on screen already belongs to this server it stays
@@ -1356,7 +1426,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             next
         }
         AppLog.i(TAG, "connect $host:$port display=${mutableUi.value.display.width}x${mutableUi.value.display.height} keepLibrary=$keepLibrary")
-        val next = RelaySessionController(host, port, attachmentCacheRoot)
+        val next = newController(host, port)
         controller = next
         collectController(next)
         val rootSort = when (mutableUi.value.librarySort) {
@@ -1384,6 +1454,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     mutableUi.update {
                         it.copy(
                             capabilities = connected.capabilities,
+                            pairing = null,
                             selectedModel = selectedModel,
                             qualityTier = selectedQuality,
                         )
@@ -1437,14 +1508,22 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 .onFailure { error ->
                     AppLog.i(TAG, "connect to $origin failed: ${error.message}")
+                    // Asked for even when the connect was quiet: nothing here
+                    // works until the tablet is paired.
+                    val pairing = if (classifyFailure(error) == FailureKind.PAIRING_REQUIRED) {
+                        askToPair(host, port)
+                    } else {
+                        mutableUi.update { it.copy(pairing = null) }
+                        null
+                    }
                     if (!quiet) {
                         // A server that is simply not there gets a sentence,
                         // not a socket exception; a server that answered and
                         // refused keeps its own words.
-                        val message = if (classifyFailure(error).recoverable) {
-                            "Could not reach the server at $origin."
-                        } else {
-                            error.message
+                        val message = when {
+                            pairing != null -> pairing.message
+                            classifyFailure(error).recoverable -> "Could not reach the server at $origin."
+                            else -> error.message
                         }
                         connectionError = message
                         mutableUi.update { it.copy(error = message) }
@@ -2432,6 +2511,15 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         AppLog.e(TAG, "controller failure ${failure.exceptionType} (${failure.kind}): ${failure.summary}")
                         // The open in flight reconnects and tries again.
                         if (openRetryPending && failure.kind.recoverable) return@collectLatest
+                        // The server's owner took this tablet's pairing back.
+                        // A connect that never got in asks for itself.
+                        if (failure.kind == FailureKind.PAIRING_REQUIRED) {
+                            if (established) askToPair(value.host, value.port)
+                            if (mutableUi.value.playingPath == null) {
+                                mutableUi.update { it.copy(busy = false) }
+                                return@collectLatest
+                            }
+                        }
                         if (maybeAutoResume(failure)) return@collectLatest
                         // An open ends its own loading state. The connection
                         // that failed may not even have been made for it.
@@ -2649,7 +2737,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val state = mutableUi.value
         val host = state.host.trim()
         val port = state.port.toIntOrNull() ?: 8590
-        val next = RelaySessionController(host, port, attachmentCacheRoot)
+        val next = newController(host, port)
         controller = next
         collectController(next)
         val connected = next.connect(state.display)
@@ -3174,6 +3262,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             RelayLoad(
                 streamUrl = endpoint.localUrl,
                 externalMediaUrl = endpoint.originalMediaUrl,
+                externalMediaAuthorization = endpoint.originalMediaCredential
+                    ?.let { MediaAuthorization(it.authorization) },
                 subtitleFontsDirectory = endpoint.subtitleFontsDirectory,
                 auxMode = when {
                     endpoint.auxTracks == "muxed" -> RelayAuxMode.MUXED
@@ -3874,6 +3964,7 @@ data class RelayUiState(
     val playerWindow: PlayerWindow = PlayerWindow.FULL_SCREEN,
     val busy: Boolean = false,
     val error: String? = null,
+    val pairing: PairingRequest? = null,
     val sessionState: SessionState = SessionState.DISCONNECTED,
     val playerState: MpvPlaybackState = MpvPlaybackState.IDLE,
     val capabilities: Capabilities? = null,

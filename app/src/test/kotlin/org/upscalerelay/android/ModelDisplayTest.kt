@@ -17,7 +17,8 @@ class ModelDisplayTest {
     )
 
     private fun endpoint(model: String, skippedByBounds: Boolean = false) = PlaybackEndpoint(
-        localUrl = "http://127.0.0.1:1/", originalMediaUrl = null, subtitleFontsDirectory = null,
+        localUrl = "http://127.0.0.1:1/", originalMediaUrl = null, originalMediaCredential = null,
+        subtitleFontsDirectory = null,
         auxTracks = "external", auxAttachments = "embedded", requestedAuxTracks = null,
         requestedAuxAttachments = null, session = session(model, skippedByBounds), model = model,
         qualityTier = "lossless-hevc", fitMode = "fit", resizeAlgorithm = null,

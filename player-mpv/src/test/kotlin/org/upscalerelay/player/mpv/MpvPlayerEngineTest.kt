@@ -63,6 +63,29 @@ class MpvPlayerEngineTest {
         assertEquals("no urls here 10/20", MpvPlayerEngine.redactUrls("no urls here 10/20"))
     }
 
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `forwarded mpv log lines have bearer tokens redacted`() {
+        assertEquals(
+            "http: header 'Authorization: Bearer <hidden>",
+            MpvPlayerEngine.redactSecrets("http: header 'Authorization: Bearer abc.DEF-1,2'"),
+        )
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a load sends the header it was given and never the last one's`() {
+        fun commands(authorization: MediaAuthorization?) = httpHeaderCommands(authorization).map { it.toList() }
+        val clear = listOf("change-list", "http-header-fields", "clr", "")
+        assertEquals(listOf(clear), commands(null))
+        val secret = MediaAuthorization("Bearer a,b")
+        assertEquals(
+            listOf(clear, listOf("change-list", "http-header-fields", "append", "Authorization: Bearer a,b")),
+            commands(secret),
+        )
+        assertEquals(false, "a,b" in RelayLoad("tcp://", null, secret, null, RelayAuxMode.NONE).toString())
+    }
+
     @Test
     fun `track choices remap by descriptor and occurrence instead of numeric id`() {
         val original = listOf(

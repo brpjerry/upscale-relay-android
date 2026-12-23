@@ -678,6 +678,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                 awaitingStart = true
                 pendingRelayMode = request.relayLoad?.auxMode
                 pendingExternalMedia = request.relayLoad?.externalMediaUrl
+                httpHeaderCommands(request.relayLoad?.externalMediaAuthorization).forEach(MPVLib::command)
                 MPVLib.setPropertyString(
                     "sub-fonts-dir",
                     request.relayLoad?.subtitleFontsDirectory ?: defaultSubtitleFontsDirectory,
@@ -1054,8 +1055,9 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     }
 
     override fun logMessage(prefix: String, level: Int, text: String) {
-        // Media URLs embed the original file path; keep them out of logcat.
-        val line = "[$prefix] ${redactUrls(text.trimEnd())}"
+        // Media URLs embed the original file path; keep them out of logcat,
+        // and a server's credential with them.
+        val line = "[$prefix] ${redactSecrets(redactUrls(text.trimEnd()))}"
         when {
             level <= 20 -> Log.e(TAG, line)
             level <= 30 -> Log.w(TAG, line)
@@ -1117,6 +1119,10 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         val INTERPOLATION_SCALERS = listOf("oversample", "linear", "catmull_rom", "mitchell")
 
         internal fun redactUrls(text: String): String = URL_PATTERN.replace(text, "<url>")
+
+        private val BEARER_PATTERN = Regex("""(Bearer\s+)[!-~]+""", RegexOption.IGNORE_CASE)
+
+        internal fun redactSecrets(text: String): String = BEARER_PATTERN.replace(text, "$1<hidden>")
     }
 }
 
@@ -1134,9 +1140,26 @@ internal fun externalAttachCommand(mode: RelayAuxMode): String = when (mode) {
     RelayAuxMode.MUXED, RelayAuxMode.NONE -> error("this relay mode has no external media")
 }
 
+/** The value of an Authorization header. A secret, so its text says nothing. */
+class MediaAuthorization(internal val value: String) {
+    override fun toString(): String = "MediaAuthorization"
+}
+
+/**
+ * Has mpv send [authorization] with the HTTP requests of the load being made,
+ * and no header with those of any other: the option is mpv's own and outlives
+ * a load. Appended rather than set, since setting splits a value at commas.
+ */
+internal fun httpHeaderCommands(authorization: MediaAuthorization?): List<Array<String>> = listOfNotNull(
+    arrayOf("change-list", "http-header-fields", "clr", ""),
+    authorization?.let { arrayOf("change-list", "http-header-fields", "append", "Authorization: ${it.value}") },
+)
+
 data class RelayLoad(
     val streamUrl: String,
     val externalMediaUrl: String?,
+    /** For [externalMediaUrl] on a server this device is paired with. */
+    val externalMediaAuthorization: MediaAuthorization?,
     val subtitleFontsDirectory: String?,
     val auxMode: RelayAuxMode,
     /** How this epoch is presented: PQ for an HDR epoch shown as HDR. */

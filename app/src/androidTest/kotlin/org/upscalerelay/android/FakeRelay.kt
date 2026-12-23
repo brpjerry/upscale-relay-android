@@ -11,9 +11,11 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
+import kotlin.random.Random
 
 /** One child in a [FakeRelay] library directory. */
 data class FakeEntry(val name: String, val directory: Boolean = false, val mtime: Long = 0)
@@ -28,15 +30,30 @@ data class FakeEntry(val name: String, val directory: Boolean = false, val mtime
  * name or newest-first order, and a cursor that is a bare offset into that
  * order. [libraryDelayMillis] holds a directory's response back. A
  * [serverId] is advertised in capabilities as the server's stable identity.
+ * With [pairing], it lets in only what POST /pair gave a credential
+ * (PROTOCOL.md §7.1), and shows [pairingCode].
  */
 class FakeRelay(
     private val library: Map<String, List<FakeEntry>> = emptyMap(),
     private val libraryDelayMillis: (path: String) -> Long = { 0 },
     private val openDelayMillis: Long = 0,
     private val serverId: String? = null,
+    private val pairing: Boolean = false,
 ) : AutoCloseable {
     private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val connections = CopyOnWriteArrayList<Socket>()
+    private val controls = CopyOnWriteArrayList<OutputStream>()
+
+    /** Good for one device; the next one needs the code shown after that. */
+    @Volatile
+    var pairingCode = newCode()
+        private set
+
+    @Volatile
+    private var credential: String? = null
+
+    /** Paths of the requests that showed no valid credential. */
+    val turnedAway = CopyOnWriteArrayList<String>()
 
     /** Counted after [openDelayMillis], just before the refusal goes out. */
     val openRequests = AtomicInteger()
@@ -68,12 +85,28 @@ class FakeRelay(
         val output = socket.getOutputStream()
         val target = input.readHeaderLine().split(' ').getOrElse(1) { "/" }
         var key = ""
+        var authorization = ""
+        var bodyLength = 0
         while (true) {
             val line = input.readHeaderLine()
             if (line.isEmpty()) break
             if (line.startsWith("Sec-WebSocket-Key:", ignoreCase = true)) {
                 key = line.substringAfter(':').trim()
             }
+            if (line.startsWith("Authorization:", ignoreCase = true)) authorization = line.substringAfter(':').trim()
+            if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                bodyLength = line.substringAfter(':').trim().toInt()
+            }
+        }
+        if (target == "/pair") {
+            pair(output, JSONObject(String(input.readExactly(bodyLength))).optString("code"))
+            return
+        }
+        val letIn = !pairing || credential?.let { authorization == "Bearer $it" } == true
+        if (!letIn) turnedAway += target.substringBefore('?')
+        if (!letIn && !target.startsWith("/control")) {
+            respond(output, "401 Unauthorized", PAIRING_REQUIRED)
+            return
         }
         if (target.startsWith("/library")) {
             serveLibrary(output, Uri.parse("http://relay$target"))
@@ -88,6 +121,7 @@ class FakeRelay(
                 "Connection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n").toByteArray(),
         )
         output.flush()
+        controls += output
         while (true) {
             val first = input.read()
             if (first < 0) return
@@ -107,7 +141,12 @@ class FakeRelay(
                 }
             }
             when (first and 0x0f) {
-                OPCODE_TEXT -> respond(output, JSONObject(String(payload)).optString("type"))
+                OPCODE_TEXT -> if (letIn) {
+                    respond(output, JSONObject(String(payload)).optString("type"))
+                } else {
+                    refuse(output)
+                    return
+                }
                 OPCODE_PING -> frame(output, OPCODE_PONG, payload)
                 OPCODE_CLOSE -> {
                     frame(output, OPCODE_CLOSE, payload)
@@ -115,6 +154,39 @@ class FakeRelay(
                 }
             }
         }
+    }
+
+    private fun pair(output: OutputStream, code: String) {
+        if (pairing && code == pairingCode) {
+            pairingCode = newCode()
+            credential = UUID.randomUUID().toString()
+            respond(output, "200 OK", """{"device_id":"tablet","credential":"$credential"}""")
+        } else if (pairing) {
+            respond(output, "403 Forbidden", """{"error":"pairing_failed","message":"$WRONG_CODE"}""")
+        } else {
+            respond(output, "404 Not Found", "404: Not Found")
+        }
+    }
+
+    /** Takes the pairing back, which ends the connections it let in. */
+    fun revoke() {
+        credential = null
+        controls.forEach { runCatching { refuse(it) } }
+        connections.forEach { runCatching { it.close() } }
+    }
+
+    private fun refuse(output: OutputStream) = frame(
+        output,
+        OPCODE_TEXT,
+        """{"type":"error","code":"pairing_required","message":"pair first","fatal":true}""".toByteArray(),
+    )
+
+    private fun respond(output: OutputStream, status: String, body: String) {
+        output.write(
+            ("HTTP/1.1 $status\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body").toByteArray(),
+        )
+        output.flush()
     }
 
     private fun serveLibrary(output: OutputStream, request: Uri) {
@@ -246,11 +318,14 @@ class FakeRelay(
         return bytes
     }
 
-    private companion object {
-        const val WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        const val OPCODE_TEXT = 0x1
-        const val OPCODE_CLOSE = 0x8
-        const val OPCODE_PING = 0x9
-        const val OPCODE_PONG = 0xA
+    companion object {
+        const val WRONG_CODE = "That code is wrong or no longer valid."
+        private const val PAIRING_REQUIRED = """{"error":"pairing_required","message":"pair first"}"""
+        private fun newCode() = "%06d".format(Random.nextInt(1_000_000))
+        private const val WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        private const val OPCODE_TEXT = 0x1
+        private const val OPCODE_CLOSE = 0x8
+        private const val OPCODE_PING = 0x9
+        private const val OPCODE_PONG = 0xA
     }
 }
