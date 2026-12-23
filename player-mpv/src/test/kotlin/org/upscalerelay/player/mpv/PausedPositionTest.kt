@@ -70,6 +70,15 @@ class PausedPositionTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `leaving before the first sound still counts what was heard`() {
+        position.outputGone(0.0, 0.0)
+        position.sought(20.0, paused = false, hasOutput = false)
+        position.paused(26.0, 23.0)
+        assertEquals(23.0, position.orElse(26.0), 0.0)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `a video without sound falls back to mpv's position`() {
         position.outputGone(6.0, 0.0)
         position.paused(10.0, 0.0)

@@ -18,7 +18,7 @@ import kotlin.math.abs
  * Guarded by the engine's lock.
  */
 internal class PausedPosition {
-    /** [audioSeconds] is null in a video without sound. */
+    /** [audioSeconds] is null without sound, or before the first of it. */
     private class Moment(val positionSeconds: Double, val audioSeconds: Double?)
 
     /** When mpv's position was last right, while it has no output. */
@@ -40,8 +40,9 @@ internal class PausedPosition {
         val from = lastRight ?: return
         if (held != null) return
         held = when {
-            // Nothing better than mpv's position without sound.
-            from.audioSeconds == null -> positionSeconds
+            // The sound's own position is off by an audio delay at most.
+            // Without sound there is nothing better than mpv's.
+            from.audioSeconds == null -> audioSeconds.takeIf { it > 0.0 } ?: positionSeconds
             audioSeconds <= 0.0 -> from.positionSeconds
             else -> from.positionSeconds + (audioSeconds - from.audioSeconds).coerceAtLeast(0.0)
         }
