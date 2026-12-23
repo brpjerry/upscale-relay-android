@@ -105,6 +105,7 @@ class AuditFixesDeviceTest {
         }
     }
 
+    // Bugs caught: 0, False positives: 1 (it asked for the original before the open had failed)
     @Test
     fun firstOpenFallbackResumesAtSavedPosition() {
         requireDebugPackage()
@@ -120,6 +121,76 @@ class AuditFixesDeviceTest {
             }
             onMain { model.closePlayback() }
             await("close", model, 30_000) { it.playingPath == null && !it.busy }
+        }
+    }
+
+    /**
+     * A video opened while the last one is still closing waits for that with
+     * the loading overlay up. Closing used to take it down: a tap on the list
+     * then began a second open, and "next" closed the new video's player.
+     */
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun anOpenRightAfterClosingStaysBusyUntilTheServerAnswers() {
+        requireDebugPackage()
+        val (uri, _) = localClip()
+        // The delay keeps an open waiting well after the close is done.
+        val relay = FakeRelay(library = mapOf("" to listOf(FakeEntry("show.mkv"))), openDelayMillis = 300)
+        withFakeRelay(relay) { model ->
+            openRejectedLocal(model, relay, uri)
+            onMain { model.playLocalFallback() }
+            await("direct playback", model, 30_000) {
+                it.directLocalFallback && it.playerState == MpvPlaybackState.PLAYING
+            }
+            fun awaitOpen(count: Int, check: (RelayUiState) -> Unit = {}, sample: () -> RelayUiState) {
+                val deadline = SystemClock.elapsedRealtime() + 30_000
+                while (relay.openRequests.get() < count) {
+                    val state = sample()
+                    // The refusal can come between the count and the sample.
+                    if (relay.openRequests.get() < count) {
+                        assertTrue("busy while the new video opens", state.busy)
+                        check(state)
+                    }
+                    if (SystemClock.elapsedRealtime() >= deadline) error("open $count never reached the relay")
+                    SystemClock.sleep(5)
+                }
+            }
+
+            onMain {
+                model.closePlayback()
+                model.openLocalDocument(uri)
+            }
+            awaitOpen(2) { model.ui.value }
+            await("the local file is refused", model) { !it.busy && it.error != null && it.playingPath == uri }
+
+            val hellos = relay.hellos.get()
+            val sort = model.ui.value.librarySort
+            onMain {
+                model.closePlayback()
+                model.setLibrarySort(LibrarySort.entries.first { it != sort })
+                model.openFile(child(model, "show.mkv"))
+            }
+            awaitOpen(3, { assertEquals("next must not close the new video", "show.mkv", it.playingPath) }) {
+                onMain { model.chapterStep(1) }
+                model.ui.value
+            }
+            await("the server's file is refused", model) { !it.busy && it.error != null }
+            assertEquals("the open and the listing share one connection", hellos + 1, relay.hellos.get())
+
+            // The listing's connection fails; the open then makes its own.
+            relay.lostHellos.set(1)
+            onMain {
+                model.closePlayback()
+                model.setLibrarySort(sort)
+                model.openFile(child(model, "show.mkv"))
+            }
+            awaitOpen(4) { model.ui.value }
+            await("the server's file is refused again", model) { !it.busy && it.error != null }
+
+            onMain { model.closePlayback() }
+            await("closing alone ends usable", model, 30_000) {
+                it.playingPath == null && !it.busy && it.sessionState == SessionState.BROWSING
+            }
         }
     }
 
@@ -236,6 +307,7 @@ class AuditFixesDeviceTest {
      * switched off for the launch and back on once the open is waiting; it is
      * always switched back on. Needs the real relay (passthrough is enough).
      */
+    // Bugs caught: 0, False positives: 3 (mobile data kept the device online, twice; the server could not make hevc-qp18)
     @Test
     fun openWhileTheLaunchConnectWaitsForTheNetworkKeepsThePlayer() {
         requireDebugPackage()
@@ -382,8 +454,10 @@ class AuditFixesDeviceTest {
     /** The relay refuses the session after the document bridge is already open. */
     private fun openRejectedLocal(model: RelayViewModel, relay: FakeRelay, uri: String) {
         onMain { model.openLocalDocument(uri) }
+        // The failed connection is reported first, in other words. The
+        // original can be played only once the open itself has failed.
         await("relay rejection with the original still offered", model, 30_000) {
-            !it.busy && it.error != null && it.playingPath != null && it.localPlayback
+            !it.busy && it.error?.startsWith("decode_error") == true && it.playingPath != null && it.localPlayback
         }
         assertEquals(1, relay.openRequests.get())
     }
