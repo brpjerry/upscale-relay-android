@@ -83,8 +83,10 @@ adb shell am start -n org.upscalerelay.android/.MainActivity
   (`relay-server --models-dir models --ep tensorrt`); `--library` is only
   needed for the server-library source. The server advertises itself over
   mDNS (`_upscalerelay._tcp`) for the app's discovery list.
-- A trusted LAN. Protocol v1 is cleartext with no authentication; do not
-  expose ports 8590/8591 to untrusted networks.
+- A trusted LAN. Protocol v1 is cleartext; do not expose ports 8590/8591 to
+  untrusted networks. A server started with `--require-pairing` lets in paired
+  devices only: the app then asks for the code that `relay-server --pair`
+  shows, once per server.
 
 ## Libraries
 

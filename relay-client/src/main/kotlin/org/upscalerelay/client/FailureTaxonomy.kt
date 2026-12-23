@@ -20,6 +20,7 @@ enum class FailureKind(val recoverable: Boolean, val label: String) {
     SERVER_CLOSED(true, "Server closed the connection"),
     MEDIA_STALLED(true, "Media stream stalled"),
     SERVER_REJECTED(false, "Server rejected the request"),
+    PAIRING_REQUIRED(false, "Pairing required"),
     SERVER_RESTART_REQUIRED(false, "Server restart required"),
     TEARDOWN_UNCONFIRMED(false, "Server cleanup was not confirmed"),
     UNSUPPORTED(false, "Unsupported configuration"),
@@ -39,6 +40,7 @@ fun classifyFailure(error: Throwable): FailureKind = when (error) {
     is TeardownUnconfirmedException -> FailureKind.TEARDOWN_UNCONFIRMED
     // Another device's playback has the session now; taking it back is not a retry.
     is SessionTakenOverException -> FailureKind.SERVER_REJECTED
+    is PairingRequiredException -> FailureKind.PAIRING_REQUIRED
     is RelayServerException -> if (error.code == "server_restart_required") {
         FailureKind.SERVER_RESTART_REQUIRED
     } else {

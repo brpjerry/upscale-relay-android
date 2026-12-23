@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.contentOrNull
@@ -21,8 +22,10 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -53,6 +56,7 @@ internal class ControlChannel(
     private val onFailure: (Throwable) -> Unit,
     private val webSocketFactory: WebSocket.Factory? = null,
     private val teardownTimeoutMillis: Long = TEARDOWN_TIMEOUT_MILLIS,
+    private val credential: ServerCredential? = null,
 ) : Closeable {
     private val json = Json { ignoreUnknownKeys = true }
     private val client = OkHttpClient.Builder()
@@ -97,7 +101,7 @@ internal class ControlChannel(
         get() = !closed.get() && terminalError.get() == null
 
     suspend fun connect(display: DisplaySize): Capabilities {
-        val request = Request.Builder().url(controlUrl()).build()
+        val request = serverRequest(controlUrl()).build()
         // A redirect could take the connection, and a resume token sent on
         // it, to another host or port (§1.2): an upgrade answered with one
         // fails instead.
@@ -139,16 +143,41 @@ internal class ControlChannel(
     suspend fun fetchStatus(): ServerStatus =
         ServerStatus.fromJson(getJson(httpUrl("status"), "GET /status", 10_000))
 
-    /** One bounded GET, cancelled together with its caller. */
-    private suspend fun getJson(url: HttpUrl, what: String, timeoutMillis: Long): JsonObject {
-        val request = Request.Builder().url(url).build()
+    /** Exchanges the code a server shows for a credential (§7.1). */
+    suspend fun pair(code: String, deviceName: String): ServerCredential {
+        val body = buildJsonObject {
+            put("code", code)
+            put("device_name", deviceName.take(DEVICE_NAME_LENGTH))
+        }
+        val request = Request.Builder().url(httpUrl("pair"))
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val reply = try {
+            requestJson(request, "POST /pair", 15_000)
+        } catch (_: IllegalArgumentException) {
+            null // The parser's own error would quote the credential.
+        }
+        val value = reply?.get("credential")?.let { it as? JsonPrimitive }?.contentOrNull
+            ?: throw IllegalArgumentException("The server's answer to the code was not usable. Try again with a new code.")
+        return ServerCredential(value)
+    }
+
+    /** A request that shows the server this device is paired. Only attachments have a token of their own. */
+    private fun serverRequest(url: HttpUrl): Request.Builder = Request.Builder().url(url)
+        .apply { credential?.let { header("Authorization", it.authorization) } }
+
+    private suspend fun getJson(url: HttpUrl, what: String, timeoutMillis: Long): JsonObject =
+        requestJson(serverRequest(url).build(), what, timeoutMillis)
+
+    /** One bounded request, cancelled together with its caller. */
+    private suspend fun requestJson(request: Request, what: String, timeoutMillis: Long): JsonObject {
         return deadline(timeoutMillis, what) {
             coroutineScope {
                 val call = client.newCall(request)
                 call.timeout().timeout(timeoutMillis, TimeUnit.MILLISECONDS)
                 val transfer = async(Dispatchers.IO) {
                     call.execute().use {
-                        if (!it.isSuccessful) throw RelayHttpStatusException(what, it.code)
+                        if (!it.isSuccessful) throw refusal(what, it)
                         json.parseToJsonElement(it.body.string()).jsonObject
                     }
                 }
@@ -161,6 +190,18 @@ internal class ControlChannel(
                     }
                 }
             }
+        }
+    }
+
+    /** Pairing refusals come with words for the user; any other status is only a number. */
+    private fun refusal(what: String, response: Response): IOException {
+        val body = runCatching { json.parseToJsonElement(response.body.string()).jsonObject }.getOrNull()
+        val code = body?.get("error")?.let { it as? JsonPrimitive }?.contentOrNull
+        val message = body?.get("message")?.let { it as? JsonPrimitive }?.contentOrNull.orEmpty()
+        return when (code) {
+            PairingRequiredException.CODE -> PairingRequiredException(message)
+            "pairing_failed" -> RelayServerException(code, message)
+            else -> RelayHttpStatusException(what, response.code)
         }
     }
 
@@ -324,9 +365,7 @@ internal class ControlChannel(
     ): Long = coroutineScope {
         // OkHttp's invalid-header exception quotes its value. Reject locally so
         // a malformed server token cannot leak into ordinary failure reporting.
-        require(token.isNotEmpty() && token.all { it in '!'..'~' }) {
-            "invalid attachment authorization token"
-        }
+        require(isHeaderSafe(token)) { "invalid attachment authorization token" }
         val url = httpUrl("attachments").newBuilder().addPathSegment(sha256).build()
         val request = Request.Builder()
             .url(url)
@@ -522,10 +561,13 @@ internal class ControlChannel(
                 return
             }
             if (type == "error") {
-                val error = RelayServerException(
-                    code = message["code"]?.jsonPrimitive?.contentOrNull ?: "server_error",
-                    message = message["message"]?.jsonPrimitive?.contentOrNull ?: "unknown server error",
-                )
+                val code = message["code"]?.jsonPrimitive?.contentOrNull ?: "server_error"
+                val text = message["message"]?.jsonPrimitive?.contentOrNull ?: "unknown server error"
+                val error = if (code == PairingRequiredException.CODE) {
+                    PairingRequiredException(text)
+                } else {
+                    RelayServerException(code, text)
+                }
                 pending.values.forEach { it.deferred.completeExceptionally(error) }
                 pending.clear()
                 if (message["fatal"]?.toString() == "true") fail(error)
@@ -576,6 +618,9 @@ internal class ControlChannel(
 private const val KEEPALIVE_POLL_MILLIS = 2_000L
 private const val RESUME_REPLY_TIMEOUT_MILLIS = 30_000L
 
+/** The server keeps no more of a device's name (§7.1). */
+private const val DEVICE_NAME_LENGTH = 64
+
 /** Requests that give this connection a server session, which a teardown must then release. */
 private val SESSION_REQUESTS = setOf("open_session", "resume_session")
 
@@ -589,12 +634,19 @@ private data class PendingReply(
     val accept: (JsonObject) -> Boolean,
 )
 
-class RelayServerException(val code: String, message: String) : IOException("$code: $message")
+/** The server refused; [serverMessage] is what it said about it. */
+open class RelayServerException protected constructor(
+    val code: String,
+    val serverMessage: String,
+    text: String,
+) : IOException(text) {
+    constructor(code: String, serverMessage: String) : this(code, serverMessage, "$code: $serverMessage")
+}
 
 /** Another control connection resumed this one's session (§1.2): it is not this client's any more. */
 class SessionTakenOverException : IOException("The session was resumed on another connection")
 
-/** The server answered a GET, but not with what was asked for. */
+/** The server answered a request, but not with what was asked for. */
 class RelayHttpStatusException(what: String, val status: Int) : IOException("$what failed with HTTP $status")
 
 internal fun serverFileOpenMessage(

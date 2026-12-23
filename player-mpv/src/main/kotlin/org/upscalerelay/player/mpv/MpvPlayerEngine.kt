@@ -39,8 +39,8 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     private var pendingLoad: MpvLoadRequest? = null
     private var reloading = false
     private var metrics = MpvMetrics()
-    /** Original-media URL still waiting to be attached to the running epoch. */
-    private var pendingExternalMedia: String? = null
+    /** Original media still waiting to be attached to the running epoch. */
+    private var pendingExternalMedia: ExternalMedia? = null
     /** Relay branch still waiting for its first PLAYBACK_RESTART. */
     private var pendingRelayMode: RelayAuxMode? = null
     /** True from the attach being dispatched until its commands have run. */
@@ -182,10 +182,10 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         }
         when (request.auxMode) {
             RelayAuxMode.EXTERNAL, RelayAuxMode.EXTERNAL_SUBTITLES -> require(
-                request.externalMediaUrl?.startsWith("http://") == true ||
-                    request.externalMediaUrl?.startsWith("https://") == true,
+                request.externalMedia?.url?.startsWith("http://") == true ||
+                    request.externalMedia?.url?.startsWith("https://") == true,
             ) { "external relay media must be served over HTTP" }
-            RelayAuxMode.MUXED, RelayAuxMode.NONE -> require(request.externalMediaUrl == null) {
+            RelayAuxMode.MUXED, RelayAuxMode.NONE -> require(request.externalMedia == null) {
                 "this relay load must not attach external media"
             }
         }
@@ -677,7 +677,8 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                 nativeGeneration = generation
                 awaitingStart = true
                 pendingRelayMode = request.relayLoad?.auxMode
-                pendingExternalMedia = request.relayLoad?.externalMediaUrl
+                pendingExternalMedia = request.relayLoad?.externalMedia
+                httpHeaderCommands(null).forEach(MPVLib::command)
                 MPVLib.setPropertyString(
                     "sub-fonts-dir",
                     request.relayLoad?.subtitleFontsDirectory ?: defaultSubtitleFontsDirectory,
@@ -711,7 +712,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
      * Attaching after playback starts makes the same selection happen at a
      * known-good position, so each demuxer issues one HTTP range seek instead.
      */
-    private fun attachExternalMedia(generation: Long, mediaUrl: String, mode: RelayAuxMode) {
+    private fun attachExternalMedia(generation: Long, media: ExternalMedia, mode: RelayAuxMode) {
         synchronized(lock) {
             if (closed || loadGeneration != generation) return
             commands.execute {
@@ -732,7 +733,8 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                     // on the event-callback thread. Adding mid-playback needs
                     // "select": "auto" only marks the file as a candidate and
                     // leaves the track unselected.
-                    MPVLib.command(arrayOf(externalAttachCommand(mode), mediaUrl, "select"))
+                    httpHeaderCommands(media.authorization).forEach(MPVLib::command)
+                    MPVLib.command(arrayOf(externalAttachCommand(mode), media.url, "select"))
                     synchronized(lock) {
                         if (closed || loadGeneration != generation) return@execute
                         val tracks = trackSnapshotLocked()
@@ -998,7 +1000,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     }
 
     override fun event(eventId: Int) {
-        var attach: Triple<Long, String, RelayAuxMode>? = null
+        var attach: Triple<Long, ExternalMedia, RelayAuxMode>? = null
         var releaseMuxedGeneration: Long? = null
         var notifyCachedSeekCompleted = false
         synchronized(lock) {
@@ -1054,8 +1056,9 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     }
 
     override fun logMessage(prefix: String, level: Int, text: String) {
-        // Media URLs embed the original file path; keep them out of logcat.
-        val line = "[$prefix] ${redactUrls(text.trimEnd())}"
+        // Media URLs embed the original file path; keep them out of logcat,
+        // and a server's credential with them.
+        val line = "[$prefix] ${redactSecrets(redactUrls(text.trimEnd()))}"
         when {
             level <= 20 -> Log.e(TAG, line)
             level <= 30 -> Log.w(TAG, line)
@@ -1117,6 +1120,10 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         val INTERPOLATION_SCALERS = listOf("oversample", "linear", "catmull_rom", "mitchell")
 
         internal fun redactUrls(text: String): String = URL_PATTERN.replace(text, "<url>")
+
+        private val BEARER_PATTERN = Regex("""(Bearer\s+)[!-~]+""", RegexOption.IGNORE_CASE)
+
+        internal fun redactSecrets(text: String): String = BEARER_PATTERN.replace(text, "$1<hidden>")
     }
 }
 
@@ -1134,9 +1141,26 @@ internal fun externalAttachCommand(mode: RelayAuxMode): String = when (mode) {
     RelayAuxMode.MUXED, RelayAuxMode.NONE -> error("this relay mode has no external media")
 }
 
+/**
+ * The original file, for the tracks a relay stream does not carry.
+ * [authorization] is the value of the header its server asks for, if any: a
+ * secret, so this has no text of its own to print.
+ */
+class ExternalMedia(internal val url: String, internal val authorization: String?)
+
+/**
+ * Has mpv send [authorization] with the HTTP requests it makes from now on,
+ * or no header. The option is mpv's own and outlives a load, so every load
+ * begins with null. Appended rather than set: setting splits at commas.
+ */
+internal fun httpHeaderCommands(authorization: String?): List<Array<String>> = listOfNotNull(
+    arrayOf("change-list", "http-header-fields", "clr", ""),
+    authorization?.let { arrayOf("change-list", "http-header-fields", "append", "Authorization: $it") },
+)
+
 data class RelayLoad(
     val streamUrl: String,
-    val externalMediaUrl: String?,
+    val externalMedia: ExternalMedia?,
     val subtitleFontsDirectory: String?,
     val auxMode: RelayAuxMode,
     /** How this epoch is presented: PQ for an HDR epoch shown as HDR. */

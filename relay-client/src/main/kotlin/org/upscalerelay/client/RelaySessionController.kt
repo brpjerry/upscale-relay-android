@@ -52,9 +52,15 @@ class RelaySessionController internal constructor(
     private val webSocketFactory: WebSocket.Factory?,
     private val playerConnectTimeoutMillis: Long,
     private val serverHeartbeatWindowMillis: Long = SERVER_HEARTBEAT_WINDOW_MILLIS,
+    private val credential: ServerCredential? = null,
 ) : Closeable, PlaybackSession {
-    constructor(host: String, port: Int = 8590, attachmentCacheRoot: Path? = null) :
-        this(host, port, attachmentCacheRoot, null, PLAYER_CONNECT_TIMEOUT_MILLIS)
+    /** [credential] is the one the server at exactly this [host] and [port] gave, if this device is paired. */
+    constructor(
+        host: String,
+        port: Int = 8590,
+        attachmentCacheRoot: Path? = null,
+        credential: ServerCredential? = null,
+    ) : this(host, port, attachmentCacheRoot, null, PLAYER_CONNECT_TIMEOUT_MILLIS, credential = credential)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMachine = SessionStateMachine()
@@ -101,6 +107,9 @@ class RelaySessionController internal constructor(
     private var activeFitMode: String? = null
     private var activeResizeAlgorithm: String? = null
     private var originalMediaUrl: String? = null
+
+    /** For [originalMediaUrl] when it is the server's own; a local file's is this device's. */
+    private var originalMediaCredential: ServerCredential? = null
     private var attachmentCache: AttachmentCache? = null
     private var attachmentView: Path? = null
     private var attachmentCacheStats = AttachmentCacheStats()
@@ -185,10 +194,13 @@ class RelaySessionController internal constructor(
         }
     }
 
+    private fun controlChannel(onFailure: (Throwable) -> Unit) =
+        ControlChannel(host, port, onFailure, webSocketFactory, credential = credential)
+
     /** A control connection that reports its loss to this controller, as [control] or a resume attempt. */
     private fun newChannel(): ControlChannel {
         lateinit var channel: ControlChannel
-        channel = ControlChannel(host, port, { error -> onControlFailure(channel, error) }, webSocketFactory)
+        channel = controlChannel { error -> onControlFailure(channel, error) }
         channel.onOpeningProgress = { text -> mutableOpeningProgress.value = text }
         channel.onSeekProgress = { progress ->
             synchronized(seekProgressTracker) {
@@ -290,7 +302,7 @@ class RelaySessionController internal constructor(
         if (!caps.sessionResume || !sameServer(issuerServerId, caps)) return
         // Its own connection: the server ends a connection after its
         // teardown, and this controller's is still needed for the next open.
-        val channel = ControlChannel(host, port, {}, webSocketFactory)
+        val channel = controlChannel {}
         try {
             val releasing = channel.connect(helloDisplay ?: DisplaySize(1920, 1080))
             if (!releasing.sessionResume || !sameServer(issuerServerId, releasing)) return
@@ -438,6 +450,7 @@ class RelaySessionController internal constructor(
             activeResizeAlgorithm = session.resizeAlgorithm ?: resizeAlgorithm
             negotiatedDisplayTarget = color.displayTarget
             originalMediaUrl = if (session.needsExternalMedia) requireNotNull(control).mediaUrl(path) else null
+            originalMediaCredential = credential.takeIf { session.needsExternalMedia }
             currentEpoch.set(session.epoch)
             downlink.start()
             try {
@@ -451,6 +464,7 @@ class RelaySessionController internal constructor(
             PlaybackEndpoint(
                 localUrl = localServer.url,
                 originalMediaUrl = originalMediaUrl,
+                originalMediaCredential = originalMediaCredential,
                 subtitleFontsDirectory = fontDirectory?.toString(),
                 auxTracks = if (confirmedMuxed) "muxed" else "external",
                 auxAttachments = if (confirmedMuxed) session.auxAttachments else "embedded",
@@ -573,6 +587,7 @@ class RelaySessionController internal constructor(
             activeResizeAlgorithm = session.resizeAlgorithm ?: resizeAlgorithm
             negotiatedDisplayTarget = color.displayTarget
             this.originalMediaUrl = originalMediaUrl.takeIf { session.needsExternalMedia }
+            originalMediaCredential = null
             currentEpoch.set(session.epoch)
             startReporter()
             stateMachine.transition(SessionState.BUFFERING)
@@ -580,6 +595,7 @@ class RelaySessionController internal constructor(
             PlaybackEndpoint(
                 localUrl = localServer.url,
                 originalMediaUrl = this.originalMediaUrl,
+                originalMediaCredential = originalMediaCredential,
                 subtitleFontsDirectory = null,
                 auxTracks = "external",
                 auxAttachments = "embedded",
@@ -705,6 +721,7 @@ class RelaySessionController internal constructor(
             PlaybackEndpoint(
                 localUrl = nextLoopback.url,
                 originalMediaUrl = originalMediaUrl,
+                originalMediaCredential = originalMediaCredential,
                 subtitleFontsDirectory = attachmentView?.toString(),
                 auxTracks = session.auxTracks,
                 auxAttachments = if (session.auxTracks == "muxed") session.auxAttachments else "embedded",
@@ -908,6 +925,7 @@ class RelaySessionController internal constructor(
         activeFitMode = null
         activeResizeAlgorithm = null
         originalMediaUrl = null
+        originalMediaCredential = null
         attachmentCacheStats = AttachmentCacheStats()
         requestedAuxTracks = null
         requestedAuxAttachments = null
@@ -1073,7 +1091,7 @@ class RelaySessionController internal constructor(
             val wait = minOf(if (delays.hasNext()) delays.next() else RESUME_RETRY_MAX_MILLIS, remainingMillis)
             withTimeoutOrNull(wait) { resumeWake.receive() }
         }
-        val error = (refusal as? SessionTakenOverException)
+        val error = refusal?.takeIf { it is SessionTakenOverException || it is PairingRequiredException }
             ?: IOException(
                 "The connection to the server was lost and the session could not be resumed" +
                     ((refusal ?: lastError)?.message?.let { " ($it)" } ?: ""),
@@ -1219,6 +1237,8 @@ data class ConnectedLibrary(
 data class PlaybackEndpoint(
     val localUrl: String,
     val originalMediaUrl: String?,
+    /** Goes with [originalMediaUrl] when a paired server serves it (§7.1). */
+    val originalMediaCredential: ServerCredential?,
     val subtitleFontsDirectory: String?,
     val auxTracks: String,
     val auxAttachments: String,

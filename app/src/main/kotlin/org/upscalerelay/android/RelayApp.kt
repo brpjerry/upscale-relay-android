@@ -60,6 +60,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -160,6 +162,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -447,12 +451,15 @@ private fun LocalDestination(viewModel: RelayViewModel, state: RelayUiState) {
             viewModel.openLocalTree(uri.toString())
         }
     }
-    BackHandler(enabled = state.localCanGoUp) { viewModel.upLocalDirectory() }
-    Column(Modifier.fillMaxSize().padding(contentPadding())) {
+    val needsServer = state.capabilities == null || state.pairingHere != null
+    BackHandler(enabled = state.localCanGoUp && !needsServer) { viewModel.upLocalDirectory() }
+    // The files scroll by themselves.
+    val scrolling = if (needsServer) Modifier.verticalScroll(rememberScrollState()) else Modifier
+    Column(Modifier.fillMaxSize().then(scrolling).padding(contentPadding())) {
         DestinationHeader("Local files", "Android document picker · persisted read access")
-        state.error?.let { InlineError(it, viewModel::dismissError) }
+        state.errorBesidePairing?.let { InlineError(it, viewModel::dismissError) }
         Spacer(Modifier.height(24.dp))
-        if (state.capabilities == null) {
+        if (needsServer) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(24.dp)) {
                     Text("Connect to the upscale server first", style = MaterialTheme.typography.titleMedium)
@@ -460,6 +467,7 @@ private fun LocalDestination(viewModel: RelayViewModel, state: RelayUiState) {
                     Text("Local video stays on this tablet except for its encoded video packets, which are sent to the relay server.")
                     Spacer(Modifier.height(16.dp))
                     Button(onClick = viewModel::connect, enabled = !state.busy) { Text("Connect") }
+                    PairingForm(viewModel, state)
                 }
             }
             return@Column
@@ -661,7 +669,8 @@ private val SessionState.userLabel: String
 
 @Composable
 private fun ServerDestination(viewModel: RelayViewModel, state: RelayUiState) {
-    if (state.currentDirectory == null) {
+    // Nothing in the listing opens until the tablet is paired.
+    if (state.currentDirectory == null || state.pairing != null) {
         ConnectPanel(viewModel, state)
         return
     }
@@ -803,7 +812,7 @@ private fun ConnectPanel(viewModel: RelayViewModel, state: RelayUiState) {
             colors = CardDefaults.cardColors(),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(32.dp),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text("Connect to your relay", style = MaterialTheme.typography.headlineMedium)
@@ -814,7 +823,8 @@ private fun ConnectPanel(viewModel: RelayViewModel, state: RelayUiState) {
                 )
                 Spacer(Modifier.height(24.dp))
                 ServerAddressFields(viewModel, state)
-                state.error?.let {
+                PairingForm(viewModel, state)
+                state.errorBesidePairing?.let {
                     Spacer(Modifier.height(16.dp))
                     Text(it, color = MaterialTheme.colorScheme.error)
                 }
@@ -916,6 +926,48 @@ private fun ServerAddressFields(
             modifier = Modifier.width(150.dp),
         )
         trailing()
+    }
+}
+
+/**
+ * Asks for the code of a server that lets in paired devices only, once a
+ * connect found that out. The answer to a wrong code stands in the same
+ * place, and the field stays for the next one.
+ */
+@Composable
+private fun PairingForm(viewModel: RelayViewModel, state: RelayUiState) {
+    val request = state.pairingHere ?: return
+    // Not saved with the screen: a code is a secret while it lasts.
+    var code by remember(request.host, request.port) { mutableStateOf("") }
+    val complete = code.length == PAIRING_CODE_DIGITS && !state.busy
+    Column(Modifier.fillMaxWidth().padding(top = 16.dp)) {
+        Text(
+            request.message,
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            color = if (request.codeRefused) MaterialTheme.colorScheme.error else Color.Unspecified,
+        )
+        Text(
+            "The server shows a six-digit code when you run relay-server --pair on it.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(
+            Modifier.padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OutlinedTextField(
+                value = code,
+                onValueChange = { typed -> code = typed.filter { it in '0'..'9' }.take(PAIRING_CODE_DIGITS) },
+                label = { Text("Pairing code") },
+                singleLine = true,
+                isError = request.codeRefused,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { if (complete) viewModel.pair(code) }),
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = 200.dp),
+            )
+            Button(onClick = { viewModel.pair(code) }, enabled = complete) { Text("Pair") }
+        }
     }
 }
 
@@ -1060,7 +1112,7 @@ private fun SettingsDestination(viewModel: RelayViewModel, state: RelayUiState) 
         // Settings has its own Connect button, so what that connect (or
         // anything else here) ran into belongs on this screen too, above the
         // list so it stays in view wherever the list is scrolled.
-        state.error?.let { InlineError(it, viewModel::dismissError) }
+        state.errorBesidePairing?.let { InlineError(it, viewModel::dismissError) }
         Spacer(Modifier.height(20.dp))
         LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp)) {
             item {
@@ -1068,6 +1120,7 @@ private fun SettingsDestination(viewModel: RelayViewModel, state: RelayUiState) 
                     ServerAddressFields(viewModel, state) {
                         Button(onClick = viewModel::connect, enabled = !state.busy) { Text("Connect") }
                     }
+                    PairingForm(viewModel, state)
                     if (state.discoveredServers.isNotEmpty()) {
                         Text("Discovered servers", style = MaterialTheme.typography.labelLarge)
                         state.discoveredServers.forEach { server ->

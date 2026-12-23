@@ -7,7 +7,7 @@ background playback, Picture-in-Picture, typed mpv preferences, keyboard
 input, and the UI consistency pass all passed on the target tablet, on top
 of Phase 5's discovery/recovery gates (see
 [ANDROID_DEVICE_NOTES.md](ANDROID_DEVICE_NOTES.md#phase-55-device-results--2026-07-17)).
-Pairing/authorization stays deferred until the server implements it. Phase 2
+Pairing with a server that asks for it was added in December 2026. Phase 2
 bitmap-subtitle validation remains open because the current library has no
 PGS or VobSub sample**.
 Architecture Option B is implemented as a new Kotlin/Jetpack
@@ -45,7 +45,7 @@ hardware decode, and crash-free Android lifecycle handling.
 - One active player/session per application process, matching the server's
   one-session-per-control-connection model.
 - Trusted-LAN cleartext `ws://`, `http://`, and TCP are allowed initially.
-  Pairing, authorization, and TLS belong to a later security phase.
+  A server can let in paired devices only; TLS belongs to a later phase.
 
 ## Proposed module layout
 
@@ -685,10 +685,15 @@ the same day.
   raise the device-side equivalent. Warm-up buffering after session start or
   restart is excluded.
 - **Log hygiene.** Forwarded mpv log lines have URLs redacted (media URLs
-  embed file paths), and the client logs failure kinds/exception types
-  rather than message bodies. No credentials exist yet to store.
-- **Pairing/authorization.** Deferred, as scoped: the server implements no
-  pairing or authentication; protocol v1 remains cleartext on a trusted LAN.
+  embed file paths) and bearer tokens too, and the client logs failure
+  kinds/exception types rather than message bodies.
+- **Pairing/authorization.** Deferred then, since the server had none. Added
+  in December 2026 (PROTOCOL.md §7.1): a server started with
+  `--require-pairing` turns the app away, and the app asks for the six-digit
+  code where the server is chosen. The credential it gets for it is kept per
+  host and port in `noBackupFilesDir`, outside the settings and their backup.
+  Traffic remains cleartext, so pairing keeps devices out but does not protect
+  against someone who can listen on the network.
 
 ### Desktop parity audit (2026-07-17)
 
