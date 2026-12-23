@@ -2741,7 +2741,6 @@ private fun ReconnectOverlay(
     // counter and nothing to cancel — Back leaves, as it does everywhere else.
     LoadingOverlay(
         label = status.reason,
-        detail = "Playback resumes where it stopped.",
         appearAfterMillis = 0,
         actions = if (canFallback) {
             { OutlinedButton(onClick = onFallback) { Text("Play original") } }

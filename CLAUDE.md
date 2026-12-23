@@ -309,7 +309,10 @@ is specific to this app.
   still being made reads it in `PlaybackControl.start`, which every path that
   publishes a relay session reaches through `startStream`. Do not suspend
   between publishing and that call, or a pause can fall in between. A seek
-  while no stream is published is dropped.
+  while no stream is published waits in `seekTargetSeconds`
+  (`PlaybackControl.seekLater`), which `restartPlayback` reads just before it
+  seeks the new stream; one that comes later still runs after publishing. Only
+  between two files is it dropped.
 - **Every start of playback asks for the audio focus first (`AudioFocus`).**
   Another app can have taken it since the last one, for good or for a moment,
   and a permanent loss ends the request: only a new one gets later

@@ -2094,9 +2094,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         seekJob = viewModelScope.launch(actionErrors) {
             prior?.cancelAndJoin()
             if (!playback.ready) {
-                // Reconnecting, or restarting for new settings: the seek bar
-                // goes back to where the next stream will start.
-                cancelSeekPreview()
+                // Reconnecting, or restarting for new settings.
+                playback.seekLater(seconds)
                 return@launch
             }
             if (mutableUi.value.directLocalFallback) {
@@ -2594,10 +2593,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Rebuilds the control connection and the active session at the given
-     * position with the current UI settings. Shared by automatic resume,
-     * file advances and settings restarts; it takes the published stream
-     * down (streamOpenedWith null) and publishes the next with the settings
-     * it read, as every path that publishes a relay session must.
+     * position with the current UI settings, or where the user sought to
+     * meanwhile. Shared by automatic resume, file advances and settings
+     * restarts; it takes the published stream down (streamOpenedWith null)
+     * and publishes the next with the settings it read, as every path that
+     * publishes a relay session must.
      */
     private suspend fun restartPlayback(
         origin: PlaybackOrigin,
@@ -2683,10 +2683,13 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         var finalEndpoint = endpoint
         val timeBase = endpoint.session.timeBase
         var startSeconds = 0.0
-        if (positionSeconds > 0.5 && timeBase != null) {
-            finalEndpoint = next.seek((positionSeconds / timeBase.value).roundToLong())
-            startSeconds = positionSeconds
+        val wantedStart = playback.nextStart(positionSeconds)
+        if (wantedStart > 0.5 && timeBase != null) {
+            finalEndpoint = next.seek((wantedStart / timeBase.value).roundToLong())
+            startSeconds = wantedStart
         }
+        // Too late for this stream's start: carried out once it is there.
+        val soughtSince = mutableUi.value.seekTargetSeconds?.takeIf { it != wantedStart }
         sessionStartedAt = Instant.now()
         subtitlePreferenceAppliedSession = null
         warningDismissed = false
@@ -2703,7 +2706,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 qualityTier = settledChoice(it.qualityTier, state.qualityTier, finalEndpoint.qualityTier),
                 seeking = false,
                 seekPreviewSeconds = null,
-                seekTargetSeconds = startAt,
+                seekTargetSeconds = soughtSince ?: startAt,
                 busy = false,
                 error = null,
                 performanceWarning = null,
@@ -2713,6 +2716,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         startStream(next, finalEndpoint)
+        soughtSince?.let { seekTo(it) }
     }
 
     /**
@@ -3384,7 +3388,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun releaseSeekTargetIfCaughtUp(mpv: MpvMetrics) {
         val target = mutableUi.value.seekTargetSeconds ?: return
-        if (mutableUi.value.seeking || seekJob?.isActive == true) return
+        // Without a stream it waits for the next one (PlaybackControl.seekLater).
+        if (!playback.ready || mutableUi.value.seeking || seekJob?.isActive == true) return
         val caughtUp = mutableUi.value.playerState == MpvPlaybackState.PLAYING &&
             !mpv.seeking &&
             !playerEngine.isCachedSeekPending() &&
