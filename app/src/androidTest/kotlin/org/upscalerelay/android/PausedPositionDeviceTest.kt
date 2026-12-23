@@ -1,0 +1,152 @@
+package org.upscalerelay.android
+
+import android.content.Intent
+import android.os.SystemClock
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.upscalerelay.client.SessionState
+import org.upscalerelay.player.mpv.MpvPlaybackState
+import org.upscalerelay.protocol.LibraryNode
+
+/**
+ * A paused video that loses its picture (the app goes to the background) is
+ * still where it was paused, while away and after coming back. Needs a relay:
+ * `-e auditMediaPath <library file of 5+ minutes>`, `-e auditHost`/`-e auditPort`
+ * when it is not the default, and `-e auditTier` for a quality it can make.
+ */
+@RunWith(AndroidJUnit4::class)
+class PausedPositionDeviceTest {
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+    private val arguments get() = InstrumentationRegistry.getArguments()
+    private val preferences by lazy { AppPreferencesStore(context) }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun aPausedVideoIsStillThereAfterLeavingTheApp() {
+        check(context.packageName.endsWith(".debug")) {
+            "Build with -PcoinstallDebug=true before running the device tests"
+        }
+        val path = arguments.getString("auditMediaPath")
+        assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
+        val original = runBlocking { preferences.snapshot() }
+        try {
+            launchOverKeyguard().use { scenario ->
+                lateinit var model: RelayViewModel
+                scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
+                await("preferences", model) { it.preferencesLoaded }
+                onMain {
+                    model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                    model.setPort(arguments.getString("auditPort") ?: "8590")
+                    model.setAutoPlayNext(false)
+                    model.setModel("passthrough")
+                    model.setQualityTier(arguments.getString("auditTier") ?: "hevc-qp18")
+                    model.connect()
+                }
+                await("connect", model, 30_000) { it.sessionState == SessionState.BROWSING && !it.busy }
+                onMain {
+                    model.openFile(LibraryNode(LibraryNode.Type.FILE, path!!.substringAfterLast('/'), path))
+                }
+                await("playback", model, 90_000) { it.settled() && it.mpvMetrics.positionSeconds > 1.0 }
+                onMain { model.seekTo(START_SECONDS) }
+                await("start", model, 60_000) { it.settled() && it.mpvMetrics.positionSeconds > START_SECONDS }
+                onMain { model.togglePaused() }
+                await("pause", model) { it.paused && it.mpvMetrics.paused }
+                SystemClock.sleep(TICK_MILLIS)
+                val pausedAt = model.ui.value.userPositionSeconds()
+
+                repeat(2) {
+                    scenario.onActivity { it.moveTaskToBack(true) }
+                    awaitForeground(false)
+                    holdsAt(pausedAt, model, "away")
+                    context.startActivity(
+                        Intent(context, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
+                    )
+                    awaitForeground(true)
+                    holdsAt(pausedAt, model, "back")
+                    await("picture", model, 60_000) { it.settled() }
+                    assertTrue("still paused", model.ui.value.paused)
+                }
+
+                onMain { model.skip(1) }
+                val skip = model.ui.value.skipSeconds
+                assertEquals("a skip starts at the pause", pausedAt + skip, model.ui.value.userPositionSeconds(), 0.5)
+                await("skip", model, 60_000) { it.settled() }
+                onMain { model.togglePaused() }
+                await("play", model, 60_000) { it.mpvMetrics.positionSeconds > pausedAt + skip + 1.0 }
+                assertEquals("playing goes on there", pausedAt + skip, model.ui.value.mpvMetrics.positionSeconds, 5.0)
+
+                onMain { model.closePlayback() }
+                await("close", model, 60_000) {
+                    it.playingPath == null && !it.busy && it.sessionState == SessionState.BROWSING
+                }
+            }
+        } finally {
+            runBlocking {
+                preferences.setHost(original.host)
+                preferences.setPort(original.port)
+                preferences.setAutoPlayNext(original.autoPlayNext)
+                preferences.setModel(original.model)
+                preferences.setQualityTier(original.qualityTier)
+            }
+        }
+    }
+
+    private fun RelayUiState.settled() = playerState == MpvPlaybackState.PLAYING && !busy && !seeking &&
+        seekTargetSeconds == null
+
+    /** For as long as mpv takes to restart its decoder, and longer. */
+    private fun holdsAt(expected: Double, model: RelayViewModel, label: String) {
+        val end = SystemClock.elapsedRealtime() + 5 * TICK_MILLIS
+        while (SystemClock.elapsedRealtime() < end) {
+            assertEquals("position while $label", expected, model.ui.value.userPositionSeconds(), 0.5)
+            SystemClock.sleep(50)
+        }
+    }
+
+    private fun awaitForeground(expected: Boolean) {
+        val deadline = SystemClock.elapsedRealtime() + 10_000
+        while (ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) != expected) {
+            check(SystemClock.elapsedRealtime() < deadline) { "Timed out: app in the foreground = $expected" }
+            SystemClock.sleep(20)
+        }
+    }
+
+    private fun onMain(action: () -> Unit) = instrumentation.runOnMainSync(action)
+
+    private fun await(
+        label: String,
+        model: RelayViewModel,
+        timeoutMillis: Long = 20_000,
+        ready: (RelayUiState) -> Boolean,
+    ) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMillis
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (ready(model.ui.value)) return
+            SystemClock.sleep(20)
+        }
+        val state = model.ui.value
+        error(
+            "Timed out: $label; session=${state.sessionState} player=${state.playerState} " +
+                "seeking=${state.seeking} target=${state.seekTargetSeconds} " +
+                "position=${state.mpvMetrics.positionSeconds} error=${state.error}",
+        )
+    }
+
+    private companion object {
+        const val START_SECONDS = 63.0
+
+        /** The view model reads mpv's position once a second. */
+        const val TICK_MILLIS = 1_000L
+    }
+}

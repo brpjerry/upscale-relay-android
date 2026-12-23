@@ -1,0 +1,68 @@
+package org.upscalerelay.player.mpv
+
+import kotlin.math.abs
+
+/**
+ * Where a video paused without a picture stays.
+ *
+ * Leaving the app or locking the screen takes mpv's video output away, and
+ * coming back gives it a new one. Each time mpv has to restart its decoder at
+ * a complete picture, and as a relay stream cannot be read back, it takes a
+ * later one and reports that as the position, seconds ahead. The user moved
+ * nothing, so the position they paused at counts until they play or seek.
+ *
+ * The output often goes first and the pause comes a moment later, or much
+ * later from the notification. mpv's position is wrong by then, so the pause
+ * counts from the last picture and what was heard since.
+ *
+ * Guarded by the engine's lock.
+ */
+internal class PausedPosition {
+    private class Moment(val positionSeconds: Double, val audioSeconds: Double)
+
+    /** When mpv's position was last right, while it has no output. */
+    private var lastRight: Moment? = null
+    private var held: Double? = null
+
+    /** mpv's output goes, playing or paused. */
+    fun outputGone(positionSeconds: Double, audioSeconds: Double) {
+        if (lastRight == null) lastRight = Moment(positionSeconds, audioSeconds)
+    }
+
+    /** mpv has an output again. A pause keeps its position; playing, mpv's counts. */
+    fun outputBack() {
+        if (held == null) lastRight = null
+    }
+
+    fun paused(positionSeconds: Double, audioSeconds: Double) {
+        val from = lastRight ?: return
+        if (held != null) return
+        // A video without sound leaves nothing better than mpv's position.
+        val heard = audioSeconds > 0.0 && from.audioSeconds > 0.0
+        held = if (heard) from.positionSeconds + (audioSeconds - from.audioSeconds).coerceAtLeast(0.0) else positionSeconds
+    }
+
+    /** Playing on. Without an output ([hasOutput]), a later pause counts from here. */
+    fun played(audioSeconds: Double, hasOutput: Boolean) {
+        if (hasOutput) reset() else held?.let { lastRight = Moment(it, audioSeconds) }
+        held = null
+    }
+
+    /** A seek or a new stream: mpv's position counts again. */
+    fun reset() {
+        lastRight = null
+        held = null
+    }
+
+    /** The position to report while mpv says [positionSeconds]. */
+    fun orElse(positionSeconds: Double): Double = held ?: positionSeconds
+
+    /** Where to go back to if mpv, now at [positionSeconds], moved while paused; else null. */
+    fun leftBehind(positionSeconds: Double): Double? =
+        held?.takeIf { abs(positionSeconds - it) > TOLERANCE_SECONDS }
+
+    private companion object {
+        /** Less is a picture or two away and not worth a reload. */
+        const val TOLERANCE_SECONDS = 2.0
+    }
+}

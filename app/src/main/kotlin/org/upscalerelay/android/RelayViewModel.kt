@@ -3154,11 +3154,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private fun reloadIfHdrStale() {
         val state = mutableUi.value
         val session = state.relaySession ?: return
-        if (!session.hdrSource || state.playingPath == null || !appInForeground) return
-        if (state.busy || state.seeking || state.reconnecting != null) return
-        if (state.playerState != MpvPlaybackState.PLAYING) return
-        if (seekJob?.isActive == true || restartJob?.isActive == true || reconnectJob?.isActive == true) return
-        if (closingJob?.isActive == true || openingJob?.isActive == true || autoAdvanceJob?.isActive == true) return
+        if (!session.hdrSource || !appInForeground || !playsUndisturbed(state)) return
         val target = displayTarget(state, session.hdrSource)
         if (!hdrPresentationStale(target, session, playerEngine.requestedOutput())) return
         val now = SystemClock.elapsedRealtime()
@@ -3172,6 +3168,23 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         )
         seekTo(position, allowCache = false)
     }
+
+    /**
+     * Puts a video that was paused while its picture was away back where it
+     * was paused, still paused ([MpvPlayerEngine.misplacedPause]).
+     */
+    private fun restorePausedPosition() {
+        val position = playerEngine.misplacedPause() ?: return
+        if (!playsUndisturbed(mutableUi.value)) return
+        AppLog.i(TAG, "the picture came back elsewhere: returning to the pause at %.1fs".format(position))
+        seekTo(position, allowCache = false)
+    }
+
+    /** A video is on screen, playing or paused, and no load, seek, restart or close is under way. */
+    private fun playsUndisturbed(state: RelayUiState): Boolean =
+        state.playingPath != null && !state.busy && !state.seeking && state.reconnecting == null &&
+            state.playerState == MpvPlaybackState.PLAYING &&
+            listOf(seekJob, restartJob, reconnectJob, closingJob, openingJob, autoAdvanceJob).none { it?.isActive == true }
 
     /**
      * The display named to the server (displayTargetFor) as things stand. An
@@ -3331,6 +3344,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 updateMediaSession(metrics)
                 maybeSaveProgress(metrics)
+                restorePausedPosition()
                 if (value != null) {
                     handleWatchdogs(value.stats.value, metrics)
                     // Catches a change that came while a load was under way.

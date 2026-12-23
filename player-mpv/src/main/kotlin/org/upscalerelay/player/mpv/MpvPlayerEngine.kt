@@ -54,6 +54,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     /** Latest `demuxer-cache-state` node reported for the current stream. */
     private var demuxerCacheState: DemuxerCacheState? = null
     private val cachedSeek = CachedSeekCoordinator(lock = lock)
+    private val pausedPosition = PausedPosition()
     /** Bumped by every load/stop so a late attach cannot target a retired one. */
     private var loadGeneration = 0L
     private var nativeGeneration = -1L
@@ -310,6 +311,12 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
 
     fun setPaused(paused: Boolean) = synchronized(lock) {
         callerPaused = paused
+        if (paused) {
+            holdPausedPositionLocked()
+        } else {
+            pausedPosition.played(metrics.audioPtsSeconds, hasOutput = attachedSurface != null)
+            observedTimePos?.let { metrics = metrics.copy(positionSeconds = it) }
+        }
         // While an epoch is still waiting for its audio, mpv is held paused on
         // purpose; the attach applies this intent when it releases the hold.
         if (initialized && !closed && !holdingForExternalMediaLocked()) {
@@ -321,7 +328,24 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         pendingRelayMode != null || attachInFlight
 
     fun seekDirect(seconds: Double) = synchronized(lock) {
-        if (initialized && !closed) MPVLib.setPropertyDouble("time-pos", seconds.coerceAtLeast(0.0))
+        if (initialized && !closed) {
+            pausedPosition.reset()
+            MPVLib.setPropertyDouble("time-pos", seconds.coerceAtLeast(0.0))
+        }
+    }
+
+    /**
+     * Where a paused video belongs, once it has its picture back and that
+     * picture is another one (PausedPosition); null while nothing is wrong.
+     */
+    fun misplacedPause(): Double? = synchronized(lock) {
+        if (attachedSurface == null) null else observedTimePos?.let(pausedPosition::leftBehind)
+    }
+
+    private fun holdPausedPositionLocked() {
+        if (observedTimePos == null) return
+        pausedPosition.paused(metrics.positionSeconds, metrics.audioPtsSeconds)
+        metrics = metrics.copy(positionSeconds = pausedPosition.orElse(metrics.positionSeconds))
     }
 
     /** True while an in-cache forward seek is awaiting confirmation or still landing. */
@@ -357,6 +381,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                                 false
                             } else {
                                 onDispatchedLocked()
+                                pausedPosition.reset()
                                 true
                             }
                         }
@@ -473,6 +498,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         activeRelayLoad = false
         epochReleased = false
         observedTimePos = null
+        pausedPosition.reset()
         demuxerCacheState = null
         cachedSeek.cancelLocked()
         loadGeneration += 1
@@ -526,6 +552,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
             MPVLib.setPropertyString("force-window", "yes")
             MPVLib.setPropertyString("vo", mpvVideoOutput(output))
             mutablePresentedOutput.value = output
+            pausedPosition.outputBack()
             Log.i(TAG, "video output ${describeOutputLocked()}")
         }
         pendingLoad?.let {
@@ -790,6 +817,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
      */
     private fun resetStreamMetricsLocked() {
         observedTimePos = null
+        pausedPosition.reset()
         demuxerCacheState = null
         cachedSeek.cancelLocked()
         metrics = metrics.copy(
@@ -853,6 +881,8 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         MPVLib.setPropertyString("force-window", "no")
         MPVLib.detachSurface()
         attachedSurface = null
+        if (observedTimePos != null) pausedPosition.outputGone(metrics.positionSeconds, metrics.audioPtsSeconds)
+        if (callerPaused) holdPausedPositionLocked()
         mutablePresentedOutput.value = VideoOutput.Sdr
     }
 
@@ -931,7 +961,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                 "video-bitrate" -> metrics.copy(bitrateBitsPerSecond = value.toLong())
                 "time-pos" -> {
                     if (value.isFinite()) observedTimePos = value
-                    metrics.copy(positionSeconds = value)
+                    metrics.copy(positionSeconds = pausedPosition.orElse(value))
                 }
                 "duration" -> metrics.copy(durationSeconds = value)
                 "avsync" -> metrics.copy(avSyncSeconds = value)
