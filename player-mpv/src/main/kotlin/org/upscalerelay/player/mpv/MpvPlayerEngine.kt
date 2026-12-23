@@ -330,7 +330,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     fun seekDirect(seconds: Double) = synchronized(lock) {
         if (initialized && !closed) {
             val target = seconds.coerceAtLeast(0.0)
-            pausedPosition.sought(target, callerPaused, hasOutput = attachedSurface != null)
+            soughtLocked(target)
             MPVLib.setPropertyDouble("time-pos", target)
         }
     }
@@ -343,6 +343,12 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         // A seek still landing has yet to say where the picture is.
         val landing = metrics.seeking || cachedSeek.isPendingLocked(metrics.seeking, observedTimePos)
         if (attachedSurface == null || landing) null else observedTimePos?.let(pausedPosition::leftBehind)
+    }
+
+    private fun soughtLocked(targetSeconds: Double) {
+        pausedPosition.sought(targetSeconds, callerPaused, hasOutput = attachedSurface != null)
+        // Still that of the old position: unknown until mpv reports it anew.
+        metrics = metrics.copy(audioPtsSeconds = 0.0)
     }
 
     private fun holdPausedPositionLocked() {
@@ -384,9 +390,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                                 false
                             } else {
                                 onDispatchedLocked()
-                                pausedPosition.sought(
-                                    targetSeconds, callerPaused, hasOutput = attachedSurface != null,
-                                )
+                                soughtLocked(targetSeconds)
                                 true
                             }
                         }

@@ -18,7 +18,8 @@ import kotlin.math.abs
  * Guarded by the engine's lock.
  */
 internal class PausedPosition {
-    private class Moment(val positionSeconds: Double, val audioSeconds: Double)
+    /** [audioSeconds] is null in a video without sound. */
+    private class Moment(val positionSeconds: Double, val audioSeconds: Double?)
 
     /** When mpv's position was last right, while it has no output. */
     private var lastRight: Moment? = null
@@ -26,7 +27,7 @@ internal class PausedPosition {
 
     /** mpv's output goes, playing or paused. */
     fun outputGone(positionSeconds: Double, audioSeconds: Double) {
-        if (lastRight == null) lastRight = Moment(positionSeconds, audioSeconds)
+        if (lastRight == null) lastRight = Moment(positionSeconds, audioSeconds.takeIf { it > 0.0 })
     }
 
     /** mpv has an output again. A pause keeps its position; playing, mpv's counts. */
@@ -34,17 +35,25 @@ internal class PausedPosition {
         if (held == null) lastRight = null
     }
 
+    /** [audioSeconds] is zero until something is heard after a seek, and without sound. */
     fun paused(positionSeconds: Double, audioSeconds: Double) {
         val from = lastRight ?: return
         if (held != null) return
-        // A video without sound leaves nothing better than mpv's position.
-        val heard = audioSeconds > 0.0 && from.audioSeconds > 0.0
-        held = if (heard) from.positionSeconds + (audioSeconds - from.audioSeconds).coerceAtLeast(0.0) else positionSeconds
+        held = when {
+            // Nothing better than mpv's position without sound.
+            from.audioSeconds == null -> positionSeconds
+            audioSeconds <= 0.0 -> from.positionSeconds
+            else -> from.positionSeconds + (audioSeconds - from.audioSeconds).coerceAtLeast(0.0)
+        }
     }
 
     /** Playing on. Without an output ([hasOutput]), a later pause counts from here. */
     fun played(audioSeconds: Double, hasOutput: Boolean) {
-        if (hasOutput) reset() else held?.let { lastRight = Moment(it, audioSeconds) }
+        if (hasOutput) {
+            reset()
+        } else {
+            held?.let { lastRight = Moment(it, if (audioSeconds > 0.0) audioSeconds else lastRight?.audioSeconds) }
+        }
         held = null
     }
 
@@ -54,9 +63,13 @@ internal class PausedPosition {
      * video is paused, or plays on from.
      */
     fun sought(targetSeconds: Double, paused: Boolean, hasOutput: Boolean) {
+        val from = lastRight
         reset()
         if (hasOutput) return
-        if (paused) held = targetSeconds else lastRight = Moment(targetSeconds, targetSeconds)
+        // The sound keeps its distance from the picture (an audio delay).
+        val audio = from?.audioSeconds?.let { targetSeconds + it - from.positionSeconds }
+        lastRight = Moment(targetSeconds, audio)
+        if (paused) held = targetSeconds
     }
 
     /** A new stream: mpv's position counts again. */

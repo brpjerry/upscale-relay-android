@@ -74,6 +74,14 @@ class PausedPositionTest {
         position.outputGone(6.0, 0.0)
         position.paused(10.0, 0.0)
         assertEquals(10.0, position.orElse(12.0), 0.0)
+
+        position.played(0.0, hasOutput = false)
+        position.paused(40.0, 0.0)
+        assertEquals(40.0, position.orElse(42.0), 0.0)
+
+        position.sought(20.0, paused = false, hasOutput = false)
+        position.paused(50.0, 0.0)
+        assertEquals(50.0, position.orElse(52.0), 0.0)
     }
 
     // Bugs caught: 0, False positives: 0
@@ -110,6 +118,21 @@ class PausedPositionTest {
         position.paused(26.0, 23.0)
         position.outputBack()
         assertEquals(23.0, position.orElse(26.0), 0.0)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `until the sound is heard again after a seek the target counts`() {
+        val delay = 0.5
+        position.outputGone(400.0, 400.0 - delay)
+        position.sought(20.0, paused = false, hasOutput = false)
+        position.paused(400.0, audioSeconds = 0.0)
+        assertEquals(20.0, position.orElse(400.0), 0.0)
+
+        position.sought(60.0, paused = true, hasOutput = false)
+        position.played(audioSeconds = 0.0, hasOutput = false)
+        position.paused(66.0, 63.0 - delay)
+        assertEquals("three seconds heard since", 63.0, position.orElse(66.0), 0.001)
     }
 
     // Bugs caught: 0, False positives: 0
