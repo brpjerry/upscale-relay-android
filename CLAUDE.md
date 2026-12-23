@@ -504,6 +504,15 @@ is specific to this app.
   never got through must not trigger another — that is the chase the
   `established` flag in `collectController` prevents. `awaitNetwork` holds a
   connect until the radio is back after a wake instead of failing into it.
+- **A stream is made for the full player, never for the PiP window.**
+  `RelayUiState.display` is the size every open, reconnect and file change
+  sends, and it keeps its last value in PiP (`sizeToAskFor`). `MainActivity`
+  reports the kind of window (`playerWindow`) before the layout reports its
+  size. Only a full screen player waits for landscape before it opens; beside
+  another app the window never turns. A stream made for a clearly smaller
+  window restarts once the player has kept a larger size for 1.5 s
+  (`restartIfPlayerGrew`), but only in the foreground, as the new stream
+  needs a Surface. A shrinking one never does, nor one that failed or ended.
 - **Picture-in-Picture never stops the Activity**, so `ProcessLifecycleOwner`'s
   `onStart`/`onStop` do not see it. Anything that has to react to the player
   going away belongs on the metrics loop or the Surface callbacks, not on a
@@ -548,8 +557,8 @@ is specific to this app.
 - The drift watchdog can fire repeatedly during a long PiP session (once per
   cooldown) because the Surface is still gone. Switching the model to
   `passthrough` for PiP does not help: the repro was *on* passthrough and the
-  gap opened all the same. Reacting to PiP entry/exit would need a signal from
-  `MainActivity`, which does not exist yet.
+  gap opened all the same. `RelayUiState.playerWindow` says when the app is in
+  PiP, but nothing here reacts to it yet.
 - PGS/VobSub bitmap subtitle rendering is still unverified — the test library
   has only SSA samples.
 - S Pen and Samsung DeX interactive smoke tests remain hands-on.

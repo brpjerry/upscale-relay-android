@@ -223,6 +223,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Applies a settings change to the stream once any open in flight has published its session (applyStreamSettings). */
     private var settingsJob: Job? = null
+    private var resizeJob: Job? = null
 
     /**
      * What the relay stream on screen was opened with (StreamSettings.carrying);
@@ -315,6 +316,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             appInForeground = true
             // In case it could not start before, for example without Wi-Fi.
             discovery.start()
+            restartIfPlayerGrew()
             // Sleeping kills the control socket. Whatever died while we were
             // away is re-made here — playback first, then the browse
             // connection. (When the failure is detected only after wake, the
@@ -700,9 +702,43 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         mutableUi.update { it.copy(performanceWarning = null) }
     }
 
+    /** The window's size, whenever it changes. The Activity reports the kind of window first. */
     fun updateDisplaySize(width: Int, height: Int) {
         if (width <= 0 || height <= 0) return
-        mutableUi.value = mutableUi.value.copy(display = DisplaySize(width, height))
+        val state = mutableUi.value
+        val size = sizeToAskFor(state.display, DisplaySize(width, height), state.playerWindow)
+        if (size == state.display) return
+        mutableUi.update { it.copy(display = size) }
+        restartIfPlayerGrew()
+    }
+
+    fun updatePlayerWindow(value: PlayerWindow) {
+        mutableUi.update { it.copy(playerWindow = value) }
+    }
+
+    /**
+     * Replaces a stream made for a clearly smaller window (split screen) once
+     * the player has kept its new size for a moment: not at every step while
+     * the user drags the divider. A size is no reason to start a stream that
+     * failed or ended, though.
+     */
+    private fun restartIfPlayerGrew() {
+        resizeJob?.cancel()
+        if (mutableUi.value.playingPath == null) return
+        resizeJob = viewModelScope.launch(actionErrors) {
+            delay(PLAYER_RESIZE_SETTLE_MILLIS)
+            awaitOpens(restarts = true)
+            // An interrupted connection first settles whether the stream stays.
+            controller?.resuming?.first { !it }
+            // Out of sight the new stream would wait for a Surface, and the
+            // sound with it. onStart asks again.
+            if (!appInForeground || closingJob?.isActive == true) return@launch
+            val state = mutableUi.value
+            if (state.directLocalFallback || !playback.ready || state.playerState == MpvPlaybackState.ENDED) return@launch
+            val origin = activeOrigin ?: return@launch
+            if (streamOpenedWith?.let(state::playerOutgrew) != true) return@launch
+            restartActiveSession(origin, "a larger player", "Loading a larger picture")
+        }
     }
 
     /** What the Activity's display can show as HDR, read by MainActivity whenever it may have changed. */
@@ -1665,11 +1701,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             var read: StreamSettings? = null
             try {
                 runPlaybackCatching {
-                    val landscape = withTimeoutOrNull(5_000) {
-                        ui.first { it.display.width > it.display.height }
-                    }
-                    checkNotNull(landscape) { "Timed out waiting for the landscape player surface." }
-                    read = landscape.streamSettings
+                    val settled = awaitPlayerSize()
+                    read = settled.streamSettings
                     val (source, localBridge) = withContext(Dispatchers.IO) {
                         val uri = uriValue.toUri()
                         val source = AndroidMediaSource.open(getApplication(), uri).also { pendingSource = it }
@@ -1686,15 +1719,15 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     val endpoint = currentController.prepareLocalPlayback(
                         source = source,
                         originalMediaUrl = localBridge.url,
-                        display = landscape.display,
-                        requestedModel = landscape.selectedModel,
-                        qualityTier = landscape.qualityTier,
-                        fitMode = landscape.fitMode,
-                        resizeAlgorithm = landscape.resizeAlgorithm.ifEmpty { null },
-                        highBitDepth = downlinkDepth(landscape),
-                        displayTarget = displayTarget(landscape),
+                        display = settled.display,
+                        requestedModel = settled.selectedModel,
+                        qualityTier = settled.qualityTier,
+                        fitMode = settled.fitMode,
+                        resizeAlgorithm = settled.resizeAlgorithm.ifEmpty { null },
+                        highBitDepth = downlinkDepth(settled),
+                        displayTarget = displayTarget(settled),
                         bufferTargetMillis = cacheTargetEstimateMillis(
-                            landscape.cacheMib, landscape.capabilities, landscape.qualityTier,
+                            settled.cacheMib, settled.capabilities, settled.qualityTier,
                         ),
                     )
                     pendingSource = null // controller now owns the source
@@ -1779,26 +1812,20 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 // Connected: the scope is now the server's own.
                 val origin = PlaybackOrigin.ServerFile(file.path, mutableUi.value.historyScope)
-                // Setting playingPath asks the Activity to enter sensor
-                // landscape. Wait for the recreated Compose surface to report
-                // its real pixels before negotiating the server output size.
-                val landscape = withTimeoutOrNull(5_000) {
-                    ui.first { it.display.width > it.display.height }
-                }
-                checkNotNull(landscape) { "Timed out waiting for the landscape player surface." }
+                val settled = awaitPlayerSize()
                 suspend fun prepare(active: RelaySessionController): PlaybackEndpoint {
                     confirmPriorRelease(active)
                     return active.preparePlayback(
                         path = file.path,
-                        display = landscape.display,
-                        requestedModel = landscape.selectedModel,
-                        qualityTier = landscape.qualityTier,
-                        fitMode = landscape.fitMode,
-                        resizeAlgorithm = landscape.resizeAlgorithm.ifEmpty { null },
-                        highBitDepth = downlinkDepth(landscape),
-                        displayTarget = displayTarget(landscape),
+                        display = settled.display,
+                        requestedModel = settled.selectedModel,
+                        qualityTier = settled.qualityTier,
+                        fitMode = settled.fitMode,
+                        resizeAlgorithm = settled.resizeAlgorithm.ifEmpty { null },
+                        highBitDepth = downlinkDepth(settled),
+                        displayTarget = displayTarget(settled),
                         bufferTargetMillis = cacheTargetEstimateMillis(
-                            landscape.cacheMib, landscape.capabilities, landscape.qualityTier,
+                            settled.cacheMib, settled.capabilities, settled.qualityTier,
                         ),
                     )
                 }
@@ -1825,7 +1852,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 openRetryPending = false
                 val (resumed, start) = applyResumePoint(currentController, endpoint, progressKey(origin))
-                OpenedServerFile(resumed, start, currentController, origin, landscape.streamSettings)
+                OpenedServerFile(resumed, start, currentController, origin, settled.streamSettings)
             }
                 .onSuccess { (endpoint, start, currentController, origin, read) ->
                     AppLog.i(TAG, "opened server file '${file.path.substringAfterLast('/')}' session=${endpoint.session.sessionId} model=${endpoint.model} skippedByBounds=${endpoint.session.modelSkippedByBounds} tier=${endpoint.qualityTier} out=${endpoint.session.downlinkWidth}x${endpoint.session.downlinkHeight} picture=${endpoint.session.pictureDiagnostics()} epoch=${endpoint.session.epoch}")
@@ -1863,6 +1890,16 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
         }.also { job -> job.invokeOnCompletion { openRetryPending = false } }
+    }
+
+    /**
+     * Setting playingPath asks the Activity to enter sensor landscape. Waits
+     * for the recreated Compose surface to report its real pixels before the
+     * server output size is negotiated.
+     */
+    private suspend fun awaitPlayerSize(): RelayUiState {
+        val settled = withTimeoutOrNull(5_000) { ui.first { it.playerSizeSettled } }
+        return checkNotNull(settled) { "Timed out waiting for the landscape player surface." }
     }
 
     /** The play button, Space, K and the notification. A video still opening or reconnecting begins as asked. */
@@ -2730,12 +2767,17 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private fun applyStreamSettings() {
         settingsJob?.cancel()
         settingsJob = viewModelScope.launch(actionErrors) {
-            while (true) {
-                val inFlight = listOfNotNull(openingJob, reconnectJob, autoAdvanceJob)
-                    .firstOrNull { it.isActive } ?: break
-                inFlight.join()
-            }
+            awaitOpens()
             maybeRestartActiveSession()
+        }
+    }
+
+    private suspend fun awaitOpens(restarts: Boolean = false) {
+        while (true) {
+            val restarting = if (restarts) listOf(settingsJob, restartJob) else emptyList()
+            val inFlight = (listOf(openingJob, reconnectJob, autoAdvanceJob) + restarting)
+                .firstOrNull { it?.isActive == true } ?: return
+            inFlight.join()
         }
     }
 
@@ -2753,6 +2795,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         // restart now would only fail into an error nobody is looking at.
         if (pendingFailure != null && !appInForeground) return
         if (!state.settingsRestartNeeded(streamOpenedWith, decodesHevcMain10(state.display))) return
+        restartActiveSession(origin, "changed playback settings", "Applying playback settings")
+    }
+
+    /** [cause] is for the log, [status] for the screen. */
+    private fun restartActiveSession(origin: PlaybackOrigin, cause: String, status: String) {
         streamOpenedWith = null
         val prior = restartJob
         restartJob = viewModelScope.launch(actionErrors) {
@@ -2762,10 +2809,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             metricsJob?.cancelAndJoin()
             metricsJob = null
             val position = mutableUi.value.userPositionSeconds()
-            AppLog.i(TAG, "restarting session for changed playback settings at %.1fs".format(position))
-            mutableUi.update {
-                it.copy(reconnecting = ReconnectStatus("Applying playback settings"), error = null)
-            }
+            AppLog.i(TAG, "restarting session for $cause at %.1fs".format(position))
+            mutableUi.update { it.copy(reconnecting = ReconnectStatus(status), error = null) }
             try {
                 restartPlayback(origin, position)
                 // A failed reconnect may have left one for the next foreground
@@ -3777,6 +3822,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         /** Keeps a gap that survives one reload from reloading on a loop. */
         private const val DRIFT_RESYNC_COOLDOWN_MILLIS = 15_000L
 
+        /** How long the player keeps a new size before the stream is made anew for it. */
+        private const val PLAYER_RESIZE_SETTLE_MILLIS = 1_500L
+
         /** Keeps a display that flips back and forth (or a reload that fails) from reloading on a loop. */
         private const val HDR_RELOAD_COOLDOWN_MILLIS = 10_000L
         private const val SEEK_TARGET_TIMEOUT_MILLIS = 15_000L
@@ -3819,7 +3867,9 @@ enum class LibrarySort { NAME, DATE }
 data class RelayUiState(
     val host: String = "192.168.0.115",
     val port: String = "8590",
+    /** The size the server makes the video for: the window's, or the last one before Picture-in-Picture. */
     val display: DisplaySize = DisplaySize(2960, 1848),
+    val playerWindow: PlayerWindow = PlayerWindow.FULL_SCREEN,
     val busy: Boolean = false,
     val error: String? = null,
     val sessionState: SessionState = SessionState.DISCONNECTED,
