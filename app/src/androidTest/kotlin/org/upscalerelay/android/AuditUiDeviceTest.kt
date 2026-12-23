@@ -6,6 +6,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.Role
@@ -408,8 +409,15 @@ class AuditUiDeviceTest {
     }
 
     private fun hideControlsByWaiting() {
-        compose.mainClock.advanceTimeBy(15_000)
-        compose.onNodeWithContentDescription("Playback position").assertDoesNotExist()
+        val controls = compose.onNodeWithContentDescription("Playback position")
+        controls.assertExists()
+        // The player gives them longer where Android's accessibility settings ask for it.
+        val content = AccessibilityManager.FLAG_CONTENT_ICONS or
+            AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS
+        val timeout = context.getSystemService(AccessibilityManager::class.java)
+            .getRecommendedTimeoutMillis(4_000, content)
+        compose.mainClock.advanceTimeBy(timeout + 1_000L)
+        controls.assertDoesNotExist()
     }
 
     /** A narrow window shows the player's buttons as icons, without their text. */
