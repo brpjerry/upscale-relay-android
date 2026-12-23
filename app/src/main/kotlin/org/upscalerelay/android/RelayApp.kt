@@ -94,7 +94,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -104,6 +103,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -113,6 +113,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -2374,12 +2375,29 @@ private fun LockButton(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PlayerSheet(
+internal fun PlayerSheet(
     onDismiss: () -> Unit,
-    sheetState: SheetState = rememberModalBottomSheetState(),
+    sheetState: SheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    var sheetHeight by remember { mutableIntStateOf(0) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.onSizeChanged { sheetHeight = it.height },
+        sheetState = sheetState,
+    ) {
+        // Half open and fully open are the same place for a sheet no taller
+        // than half the window. A sheet that is fully open there, after a
+        // resize, would answer Back by going half open first, which looks like
+        // a press that did nothing.
+        val halfWindow = LocalWindowInfo.current.containerSize.height / 2
+        LaunchedEffect(sheetState.currentValue, sheetHeight, halfWindow) {
+            if (sheetState.currentValue == SheetValue.Expanded && sheetState.targetValue == SheetValue.Expanded &&
+                sheetState.hasPartiallyExpandedState && sheetHeight in 1..halfWindow
+            ) {
+                sheetState.partialExpand()
+            }
+        }
         val view = LocalView.current
         DisposableEffect(view) {
             view.dialogWindow()?.let { window ->
@@ -2508,7 +2526,11 @@ private fun ModelSheet(viewModel: RelayViewModel, state: RelayUiState, onDismiss
         val index = models.indexOfFirst { it.name == state.selectedModel }
         if (index > 0) listState.scrollToItem(index)
     }
-    PlayerSheet(onDismiss, rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    PlayerSheet(onDismiss, sheetState) {
         Column(
             Modifier
                 .fillMaxWidth()
