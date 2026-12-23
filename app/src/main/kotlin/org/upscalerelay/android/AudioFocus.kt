@@ -19,9 +19,14 @@ internal class AudioFocus(
     private var held = false
     private var resumeOnGain = false
 
-    /** Whether the player may make a sound now. */
+    /**
+     * Whether the player may make a sound now. After a refusal the user has
+     * to press play again: whatever an interruption paused before is not to
+     * start by itself any more.
+     */
     fun take(): Boolean {
         if (!held) held = request()
+        if (!held) resumeOnGain = false
         return held
     }
 

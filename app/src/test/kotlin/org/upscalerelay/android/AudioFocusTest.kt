@@ -65,6 +65,18 @@ class AudioFocusTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `a video refused the sound during an interruption does not start when that ends`() {
+        focus.take()
+        focus.changed(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        // The next video would play, asks before it loads, and starts paused.
+        granted = false
+        assertFalse(focus.take())
+        focus.changed(AudioManager.AUDIOFOCUS_GAIN)
+        assertTrue(paused)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `a short interruption pauses and ends by playing on`() {
         focus.take()
         focus.changed(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
