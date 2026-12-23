@@ -1296,8 +1296,15 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun pair(code: String) {
         val request = mutableUi.value.pairingHere ?: return
         if (mutableUi.value.busy || openingJob?.isActive == true || closingJob?.isActive == true) return
+        cleanupFailure = null
+        pendingFailure = null
         mutableUi.update { it.copy(busy = true, error = null) }
+        val inFlight = backgroundConnectJob
+        val quietConnect = quietConnectJob
         openingJob = viewModelScope.launch(actionErrors) {
+            // Their failure would end the loading state or take the form away.
+            quietConnect?.cancelAndJoin()
+            inFlight?.join()
             runPlaybackCatching { pairWithServer(request.host, request.port, code, deviceName()) }
                 .onSuccess { credential ->
                     AppLog.i(TAG, "paired with ${request.host}:${request.port}")
@@ -1319,8 +1326,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return@launch
                 }
-            quietConnectJob?.cancelAndJoin()
-            backgroundConnectJob?.join()
             connectInternal(request.host, request.port)
         }
     }
@@ -2658,6 +2663,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val state = mutableUi.value
         if (!state.preferencesLoaded || cleanupFailure != null) return false
         if (state.playingPath != null || state.busy || !appInForeground) return false
+        // Only a code gets in, and the user may just have been away to read it.
+        if (state.pairingHere != null) return false
         // On wake the UI state is the only signal; a failure event is proof
         // by itself.
         if (!connectionKnownDead &&
@@ -3796,7 +3803,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
-            if (error is TeardownUnconfirmedException || error is RelayServerException) {
+            val refused = error is RelayServerException && error !is PairingRequiredException
+            if (refused || error is TeardownUnconfirmedException) {
                 AppLog.e(TAG, "server did not confirm the release of session $sessionId: ${error.message}")
                 cleanupFailure = error
             }

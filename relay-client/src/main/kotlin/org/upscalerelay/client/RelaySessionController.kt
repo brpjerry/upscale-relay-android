@@ -1091,7 +1091,7 @@ class RelaySessionController internal constructor(
             val wait = minOf(if (delays.hasNext()) delays.next() else RESUME_RETRY_MAX_MILLIS, remainingMillis)
             withTimeoutOrNull(wait) { resumeWake.receive() }
         }
-        val error = (refusal as? SessionTakenOverException)
+        val error = refusal?.takeIf { it is SessionTakenOverException || it is PairingRequiredException }
             ?: IOException(
                 "The connection to the server was lost and the session could not be resumed" +
                     ((refusal ?: lastError)?.message?.let { " ($it)" } ?: ""),

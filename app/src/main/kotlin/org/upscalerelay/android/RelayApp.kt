@@ -456,7 +456,7 @@ private fun LocalDestination(viewModel: RelayViewModel, state: RelayUiState) {
         DestinationHeader("Local files", "Android document picker · persisted read access")
         state.errorBesidePairing?.let { InlineError(it, viewModel::dismissError) }
         Spacer(Modifier.height(24.dp))
-        if (state.capabilities == null) {
+        if (state.capabilities == null || state.pairingHere != null) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(24.dp)) {
                     Text("Connect to the upscale server first", style = MaterialTheme.typography.titleMedium)
@@ -809,7 +809,7 @@ private fun ConnectPanel(viewModel: RelayViewModel, state: RelayUiState) {
             colors = CardDefaults.cardColors(),
         ) {
             Column(
-                Modifier.fillMaxWidth().padding(32.dp),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text("Connect to your relay", style = MaterialTheme.typography.headlineMedium)
@@ -961,7 +961,7 @@ private fun PairingForm(viewModel: RelayViewModel, state: RelayUiState) {
                 isError = request.codeRefused,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { if (complete) viewModel.pair(code) }),
-                modifier = Modifier.width(200.dp),
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = 200.dp),
             )
             Button(onClick = { viewModel.pair(code) }, enabled = complete) { Text("Pair") }
         }

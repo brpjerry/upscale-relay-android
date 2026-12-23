@@ -258,6 +258,16 @@ class SessionResumeTest {
 
     // Bugs caught: 0, False positives: 0
     @Test(timeout = 20_000)
+    fun `a device unpaired during the dropout has to pair again`() = runBlocking {
+        playing()
+        server.unpaired = true
+        server.connections.last().drop()
+        val failure = withTimeout(10_000) { controller.failure.first { it != null } }!!
+        assertEquals(FailureKind.PAIRING_REQUIRED, failure.kind)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test(timeout = 20_000)
     fun `the token goes to no other server and no server that stopped resuming`() = runBlocking {
         for (change in listOf<FakeServer.() -> Unit>({ serverId = "another" }, { sessionResume = false })) {
             val fresh = SessionResumeTest()
@@ -369,6 +379,7 @@ class SessionResumeTest {
         @Volatile var loseSeeks = false
         @Volatile var answerSeeks = true
         @Volatile var forgetSession = false
+        @Volatile var unpaired = false
         @Volatile var downlinkAttached = true
         @Volatile var epoch = 0
         @Volatile var state = "open"
@@ -419,6 +430,10 @@ class SessionResumeTest {
                 if (!open) return false
                 val message = Json.parseToJsonElement(text).jsonObject
                 sent += Sent(message)
+                if (unpaired) {
+                    reply("""{"type":"error","code":"pairing_required","message":"Pair this device.","fatal":true}""")
+                    return true
+                }
                 when (message["type"]?.jsonPrimitive?.content) {
                     "hello" -> reply(
                         """{"type":"capabilities","protocol_version":1,"server_name":"test",""" +

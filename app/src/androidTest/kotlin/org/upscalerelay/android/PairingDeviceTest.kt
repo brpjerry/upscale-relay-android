@@ -1,5 +1,6 @@
 package org.upscalerelay.android
 
+import android.os.SystemClock
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
@@ -7,6 +8,7 @@ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -27,11 +29,18 @@ class PairingDeviceTest {
     // Bugs caught: 0, False positives: 0
     @Test
     fun aCodePairsOnceUntilTheServerTakesItBack() = withPairingRelay { relay ->
-        ActivityScenario.launch(MainActivity::class.java).use {
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             awaitText("This server only lets in paired devices.")
             // The wrong code's last digit differs from the right one's.
             enter(relay.pairingCode.dropLast(1) + (relay.pairingCode.last().digitToInt() + 1) % 10)
             awaitText(FakeRelay.WRONG_CODE)
+
+            // Off to where the code is shown, and back.
+            scenario.moveToState(Lifecycle.State.CREATED)
+            SystemClock.sleep(AWAY_MILLIS)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            val end = SystemClock.elapsedRealtime() + AWAY_MILLIS
+            while (SystemClock.elapsedRealtime() < end) assertEquals("the answer stands", 1, count(FakeRelay.WRONG_CODE))
             enter(relay.pairingCode)
             awaitText("show.mkv")
             assertEquals("the form is gone", 0, count("Pairing code"))
@@ -45,7 +54,11 @@ class PairingDeviceTest {
 
             relay.revoke()
             awaitText("This server no longer accepts this tablet. Pair it again.")
+            compose.onNodeWithText("Local").performClick()
+            awaitText("Local files")
             enter(relay.pairingCode)
+            compose.waitUntil(20_000) { count("Pairing code") == 0 }
+            compose.onNodeWithText("Server").performClick()
             awaitText("show.mkv")
         }
     }
@@ -83,5 +96,10 @@ class PairingDeviceTest {
             }
             if (pairedBefore == null) paired.delete() else paired.writeText(pairedBefore)
         }
+    }
+
+    private companion object {
+        /** The app counts as left 0.7 seconds after its screen goes. */
+        const val AWAY_MILLIS = 2_000L
     }
 }
