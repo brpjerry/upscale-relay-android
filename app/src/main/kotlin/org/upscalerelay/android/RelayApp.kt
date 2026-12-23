@@ -2380,15 +2380,20 @@ internal fun PlayerSheet(
     sheetState: SheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden),
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+    var sheetHeight by remember { mutableIntStateOf(0) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier.onSizeChanged { sheetHeight = it.height },
+        sheetState = sheetState,
+    ) {
         // Half open and fully open are the same place for a sheet no taller
-        // than half the window. A resize moves it from the first to the second,
-        // and Back would then only go back to the first, which looks like a
-        // press that did nothing.
-        val windowHeight = LocalWindowInfo.current.containerSize.height
-        LaunchedEffect(sheetState.currentValue) {
-            if (sheetState.currentValue == SheetValue.Expanded && sheetState.hasPartiallyExpandedState &&
-                sheetState.requireOffset() >= windowHeight / 2f
+        // than half the window. A sheet that is fully open there, after a
+        // resize, would answer Back by going half open first, which looks like
+        // a press that did nothing.
+        val halfWindow = LocalWindowInfo.current.containerSize.height / 2
+        LaunchedEffect(sheetState.currentValue, sheetHeight, halfWindow) {
+            if (sheetState.currentValue == SheetValue.Expanded && sheetState.targetValue == SheetValue.Expanded &&
+                sheetState.hasPartiallyExpandedState && sheetHeight in 1..halfWindow
             ) {
                 sheetState.partialExpand()
             }
