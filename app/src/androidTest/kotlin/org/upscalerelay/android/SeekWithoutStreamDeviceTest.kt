@@ -4,7 +4,10 @@ import android.os.SystemClock
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -56,12 +59,16 @@ class SeekWithoutStreamDeviceTest {
                 onMain { model.openFile(LibraryNode(LibraryNode.Type.FILE, path!!.substringAfterLast('/'), path)) }
                 await("playback", model, 90_000) { it.settled() && it.mpvMetrics.positionSeconds > 1.0 }
 
-                fun restart(whileRestarting: () -> Unit): Double {
+                /** Restarts the stream and runs [meanwhile] on the main thread once it is [far] enough. */
+                fun restart(far: (RelayUiState) -> Boolean = { true }, meanwhile: () -> Unit = {}): Double {
                     val fits = RelaySessionController.FIT_MODES
                     val left = model.ui.value.session?.sessionId
-                    onMain { model.setFitMode(fits.first { it != model.ui.value.fitMode }) }
-                    await("the restart", model) { it.reconnecting != null }
-                    whileRestarting()
+                    runBlocking(Dispatchers.Main) {
+                        model.setFitMode(fits.first { it != model.ui.value.fitMode })
+                        withTimeout(60_000) { model.ui.first { it.reconnecting != null && far(it) } }
+                        assertEquals("the new stream is not there yet", left, model.ui.value.session?.sessionId)
+                        meanwhile()
+                    }
                     await("the next stream", model, 90_000) {
                         check(it.error == null) { it.error.toString() }
                         it.session?.sessionId != left && it.reconnecting == null && it.settled() &&
@@ -74,11 +81,9 @@ class SeekWithoutStreamDeviceTest {
                     "the last of several seeks",
                     300.0,
                     restart {
-                        onMain {
-                            model.seekTo(120.0)
-                            model.previewSeek(300.0)
-                            model.commitSeek()
-                        }
+                        model.seekTo(120.0)
+                        model.previewSeek(300.0)
+                        model.commitSeek()
                         assertEquals("the seek bar", 300.0, model.ui.value.userPositionSeconds(), 0.0)
                     },
                     TOLERANCE_SECONDS,
@@ -86,16 +91,13 @@ class SeekWithoutStreamDeviceTest {
                 assertEquals(
                     "a seek after the new stream was sent to its start",
                     450.0,
-                    restart {
-                        await("the start of the new stream", model, 60_000, pollMillis = 1) {
-                            it.sessionState == SessionState.SEEKING
-                        }
-                        onMain { model.seekTo(450.0) }
+                    restart(far = { it.sessionState == SessionState.SEEKING }) {
+                        model.seekTo(450.0)
                         assertEquals("the seek bar", 450.0, model.ui.value.userPositionSeconds(), 0.0)
                     },
                     TOLERANCE_SECONDS,
                 )
-                assertEquals("without a seek", 450.0, restart {}, 2 * TOLERANCE_SECONDS)
+                assertEquals("without a seek", 450.0, restart(), 2 * TOLERANCE_SECONDS)
 
                 onMain { model.closePlayback() }
                 await("close", model, 60_000) {
@@ -123,13 +125,12 @@ class SeekWithoutStreamDeviceTest {
         label: String,
         model: RelayViewModel,
         timeoutMillis: Long = 20_000,
-        pollMillis: Long = 20,
         ready: (RelayUiState) -> Boolean,
     ) {
         val deadline = SystemClock.elapsedRealtime() + timeoutMillis
         while (SystemClock.elapsedRealtime() < deadline) {
             if (ready(model.ui.value)) return
-            SystemClock.sleep(pollMillis)
+            SystemClock.sleep(20)
         }
         val state = model.ui.value
         error(

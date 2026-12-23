@@ -2689,14 +2689,13 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         var finalEndpoint = endpoint
         val timeBase = endpoint.session.timeBase
         var startSeconds = 0.0
-        val soughtBefore = mutableUi.value.seekTargetSeconds
         val wantedStart = playback.nextStart(positionSeconds)
         if (wantedStart > 0.5 && timeBase != null) {
             finalEndpoint = next.seek((wantedStart / timeBase.value).roundToLong())
             startSeconds = wantedStart
         }
         // Too late for this stream's start: carried out once it is there.
-        val soughtSince = mutableUi.value.seekTargetSeconds.takeIf { it != soughtBefore }
+        val soughtSince = mutableUi.value.seekTargetSeconds?.takeIf { it != wantedStart }
         sessionStartedAt = Instant.now()
         subtitlePreferenceAppliedSession = null
         warningDismissed = false
@@ -2713,7 +2712,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 qualityTier = settledChoice(it.qualityTier, state.qualityTier, finalEndpoint.qualityTier),
                 seeking = false,
                 seekPreviewSeconds = null,
-                seekTargetSeconds = startAt,
+                seekTargetSeconds = soughtSince ?: startAt,
                 busy = false,
                 error = null,
                 performanceWarning = null,
@@ -3376,7 +3375,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun releaseSeekTargetIfCaughtUp(mpv: MpvMetrics) {
         val target = mutableUi.value.seekTargetSeconds ?: return
-        if (mutableUi.value.seeking || seekJob?.isActive == true) return
+        // Without a stream it waits for the next one (PlaybackControl.seekLater).
+        if (!playback.ready || mutableUi.value.seeking || seekJob?.isActive == true) return
         val caughtUp = mutableUi.value.playerState == MpvPlaybackState.PLAYING &&
             !mpv.seeking &&
             !playerEngine.isCachedSeekPending() &&
