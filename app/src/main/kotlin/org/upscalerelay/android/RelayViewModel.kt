@@ -2228,8 +2228,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 localDocumentServer = null
                 localDocumentUri = null
             }
-            mutableUi.update { it.closed(newerOpen = openingJob?.isActive == true) }
-            connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
+            // An open waiting for this makes its own connection (connectionForAction).
+            val newerOpen = openingJob?.isActive == true
+            mutableUi.update { it.closed(newerOpen) }
+            if (!newerOpen) connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
         }
     }
 
@@ -2322,11 +2324,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) { localDocumentServer?.close() }
             localDocumentServer = null
             localDocumentUri = null
-            mutableUi.update { it.copy(error = null).closed(newerOpen = openingJob?.isActive == true) }
+            val newerOpen = openingJob?.isActive == true
+            mutableUi.update { it.copy(error = null).closed(newerOpen) }
             val host = mutableUi.value.host.trim()
             val port = mutableUi.value.port.toIntOrNull() ?: 8590
             // Back to the library, which is still in memory: connect behind it.
-            connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
+            if (!newerOpen) connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
         }
     }
 

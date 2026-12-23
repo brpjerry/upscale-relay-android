@@ -31,6 +31,7 @@ data class FakeEntry(val name: String, val directory: Boolean = false, val mtime
 class FakeRelay(
     private val library: Map<String, List<FakeEntry>> = emptyMap(),
     private val libraryDelayMillis: (path: String) -> Long = { 0 },
+    private val openDelayMillis: Long = 0,
     private val serverId: String? = null,
 ) : AutoCloseable {
     private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
@@ -165,6 +166,7 @@ class FakeRelay(
         val reply = when (type) {
             "hello" -> capabilities()
             "open_session" -> {
+                Thread.sleep(openDelayMillis)
                 openRequests.incrementAndGet()
                 """{"type":"error","code":"decode_error","message":"rejected by the audit test","fatal":false}"""
             }

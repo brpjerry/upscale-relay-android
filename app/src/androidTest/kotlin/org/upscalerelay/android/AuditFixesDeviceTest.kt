@@ -105,6 +105,7 @@ class AuditFixesDeviceTest {
         }
     }
 
+    // Bugs caught: 0, False positives: 1 (it asked for the original before the open had failed)
     @Test
     fun firstOpenFallbackResumesAtSavedPosition() {
         requireDebugPackage()
@@ -133,18 +134,24 @@ class AuditFixesDeviceTest {
     fun anOpenRightAfterClosingStaysBusyUntilTheServerAnswers() {
         requireDebugPackage()
         val (uri, _) = localClip()
-        val relay = FakeRelay(library = mapOf("" to listOf(FakeEntry("show.mkv"))))
+        // The delay keeps an open waiting well after the close is done.
+        val relay = FakeRelay(library = mapOf("" to listOf(FakeEntry("show.mkv"))), openDelayMillis = 300)
         withFakeRelay(relay) { model ->
             openRejectedLocal(model, relay, uri)
             onMain { model.playLocalFallback() }
             await("direct playback", model, 30_000) {
                 it.directLocalFallback && it.playerState == MpvPlaybackState.PLAYING
             }
-            fun awaitOpen(count: Int, whileOpening: () -> Unit) {
+            fun awaitOpen(count: Int, check: (RelayUiState) -> Unit = {}, sample: () -> RelayUiState) {
                 val deadline = SystemClock.elapsedRealtime() + 30_000
                 while (relay.openRequests.get() < count) {
-                    whileOpening()
-                    check(SystemClock.elapsedRealtime() < deadline) { "open $count never reached the relay" }
+                    val state = sample()
+                    // The refusal can come between the count and the sample.
+                    if (relay.openRequests.get() < count) {
+                        assertTrue("busy while the new video opens", state.busy)
+                        check(state)
+                    }
+                    if (SystemClock.elapsedRealtime() >= deadline) error("open $count never reached the relay")
                     SystemClock.sleep(5)
                 }
             }
@@ -153,16 +160,16 @@ class AuditFixesDeviceTest {
                 model.closePlayback()
                 model.openLocalDocument(uri)
             }
-            awaitOpen(2) { assertTrue("busy while the local file opens", model.ui.value.busy) }
+            awaitOpen(2) { model.ui.value }
             await("the local file is refused", model) { !it.busy && it.error != null && it.playingPath == uri }
 
             onMain {
                 model.closePlayback()
                 model.openFile(child(model, "show.mkv"))
             }
-            awaitOpen(3) {
+            awaitOpen(3, { assertEquals("next must not close the new video", "show.mkv", it.playingPath) }) {
                 onMain { model.chapterStep(1) }
-                assertEquals("next must not close the video being opened", "show.mkv", model.ui.value.playingPath)
+                model.ui.value
             }
             await("the server's file is refused", model) { !it.busy && it.error != null }
 
@@ -286,7 +293,7 @@ class AuditFixesDeviceTest {
      * switched off for the launch and back on once the open is waiting; it is
      * always switched back on. Needs the real relay (passthrough is enough).
      */
-    // Bugs caught: 0, False positives: 2 (mobile data kept the device online; the server could not make hevc-qp18)
+    // Bugs caught: 0, False positives: 3 (mobile data kept the device online, twice; the server could not make hevc-qp18)
     @Test
     fun openWhileTheLaunchConnectWaitsForTheNetworkKeepsThePlayer() {
         requireDebugPackage()
@@ -433,8 +440,10 @@ class AuditFixesDeviceTest {
     /** The relay refuses the session after the document bridge is already open. */
     private fun openRejectedLocal(model: RelayViewModel, relay: FakeRelay, uri: String) {
         onMain { model.openLocalDocument(uri) }
+        // The failed connection is reported first, in other words. The
+        // original can be played only once the open itself has failed.
         await("relay rejection with the original still offered", model, 30_000) {
-            !it.busy && it.error != null && it.playingPath != null && it.localPlayback
+            !it.busy && it.error?.startsWith("decode_error") == true && it.playingPath != null && it.localPlayback
         }
         assertEquals(1, relay.openRequests.get())
     }
