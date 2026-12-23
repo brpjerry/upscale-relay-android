@@ -68,6 +68,16 @@ class MpvSurfaceView @JvmOverloads constructor(
     init {
         holder.addCallback(this)
         keepScreenOn = true
+        // The picture takes key focus, so that Space and the arrows reach the
+        // player and not one of the buttons over it. It has to be a plain View
+        // like this one: when the focus is on a ViewGroup, which Compose's is,
+        // Android spends the first Space or arrow after a touch on moving it
+        // to a button.
+        isFocusable = true
+        isFocusableInTouchMode = true
+        defaultFocusHighlightEnabled = false
+        // For keys only: a screen reader has nothing to say about it.
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
