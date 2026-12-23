@@ -82,9 +82,15 @@ internal class PausedPosition {
     /** The position to report while mpv says [positionSeconds]. */
     fun orElse(positionSeconds: Double): Double = held ?: positionSeconds
 
-    /** Where to go back to if mpv, now at [positionSeconds], moved while paused; else null. */
-    fun leftBehind(positionSeconds: Double): Double? =
-        held?.takeIf { abs(positionSeconds - it) > TOLERANCE_SECONDS }
+    /**
+     * Where to go back to if mpv moved while paused; else null. It is at
+     * [positionSeconds], or on its way somewhere with null, which can wait
+     * unless the user is about to play ([beforePlaying]): playing on from
+     * wherever the picture turns up would skip what lies between.
+     */
+    fun leftBehind(positionSeconds: Double?, beforePlaying: Boolean = false): Double? = held?.takeIf {
+        if (positionSeconds == null) beforePlaying else abs(positionSeconds - it) > TOLERANCE_SECONDS
+    }
 
     private companion object {
         /** Less is a picture or two away and not worth a reload. */

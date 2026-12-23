@@ -1877,7 +1877,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         // Play right after coming back, before the metrics loop has looked.
-        if (!paused && mutableUi.value.paused && playback.ready) restorePausedPosition()
+        if (!paused && mutableUi.value.paused && playback.ready) restorePausedPosition(beforePlaying = true)
         runPlaybackCatching { if (paused) playback.pause() else playback.play() }
             .onFailure { error -> mutableUi.update { it.copy(error = error.message) } }
         // A pause can correct the position (PausedPosition): a skip or a
@@ -3176,10 +3176,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Puts a video that was paused while its picture was away back where it
-     * was paused, still paused ([MpvPlayerEngine.misplacedPause]).
+     * was paused, still paused ([MpvPlayerEngine.misplacedPause]), or
+     * [beforePlaying] on from there.
      */
-    private fun restorePausedPosition() {
-        val position = playerEngine.misplacedPause() ?: return
+    private fun restorePausedPosition(beforePlaying: Boolean = false) {
+        val position = playerEngine.misplacedPause(beforePlaying) ?: return
         val state = mutableUi.value
         if (!playsUndisturbed(state)) return
         // A relay stream without a time base cannot be sought (seekTo).

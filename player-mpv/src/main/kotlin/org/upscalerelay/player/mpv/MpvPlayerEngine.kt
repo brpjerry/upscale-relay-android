@@ -55,6 +55,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     private var demuxerCacheState: DemuxerCacheState? = null
     private val cachedSeek = CachedSeekCoordinator(lock = lock)
     private val pausedPosition = PausedPosition()
+    private var outputBackAtNanos = 0L
     /** Bumped by every load/stop so a late attach cannot target a retired one. */
     private var loadGeneration = 0L
     private var nativeGeneration = -1L
@@ -338,11 +339,15 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     /**
      * Where a paused video belongs, once it has its picture back and that
      * picture is another one (PausedPosition); null while nothing is wrong.
+     * [beforePlaying], a picture still on its way counts as another one.
      */
-    fun misplacedPause(): Double? = synchronized(lock) {
+    fun misplacedPause(beforePlaying: Boolean = false): Double? = synchronized(lock) {
+        if (attachedSurface == null) return null
         // A seek still landing has yet to say where the picture is.
         val landing = metrics.seeking || cachedSeek.isPendingLocked(metrics.seeking, observedTimePos)
-        if (attachedSurface == null || landing) null else observedTimePos?.let(pausedPosition::leftBehind)
+        // Nor has mpv right after it got its output: it first repeats the old position.
+        val settling = beforePlaying && System.nanoTime() - outputBackAtNanos < PICTURE_SETTLES_NANOS
+        pausedPosition.leftBehind(observedTimePos.takeUnless { landing || settling }, beforePlaying)
     }
 
     private fun soughtLocked(targetSeconds: Double) {
@@ -562,6 +567,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
             MPVLib.setPropertyString("vo", mpvVideoOutput(output))
             mutablePresentedOutput.value = output
             pausedPosition.outputBack()
+            outputBackAtNanos = System.nanoTime()
             Log.i(TAG, "video output ${describeOutputLocked()}")
         }
         pendingLoad?.let {
@@ -1101,6 +1107,8 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         /** Cap on the pause hold, so a silent file can never strand playback. */
         private const val AUDIO_READY_TIMEOUT_NANOS = 5_000_000_000L
         private const val AUDIO_READY_POLL_MILLIS = 20L
+        /** By then mpv shows the picture its decoder restarted at (0.7 seconds on a busy emulator). */
+        private const val PICTURE_SETTLES_NANOS = 2_000_000_000L
         private const val COMMAND_TIMEOUT_SECONDS = 20L
         private val nativeInstance = Semaphore(1, true)
         private val URL_PATTERN = Regex("""[a-zA-Z][a-zA-Z0-9+.-]*://\S+""")

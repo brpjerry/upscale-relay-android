@@ -25,6 +25,16 @@ class PausedPositionTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `playing before mpv has said where the picture is goes back to the pause`() {
+        pauseAndLeave(at = 4.0)
+        position.outputBack()
+        assertNull("nothing to do while paused", position.leftBehind(null))
+        assertEquals(4.0, position.leftBehind(null, beforePlaying = true)!!, 0.0)
+        assertNull("the picture is there", position.leftBehind(4.5, beforePlaying = true))
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `leaving again before the way back keeps the first position`() {
         pauseAndLeave(at = 4.0)
         position.outputBack()

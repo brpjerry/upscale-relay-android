@@ -91,23 +91,32 @@ class PausedPositionDeviceTest {
                     assertEquals("picture", pausedAt, model.ui.value.mpvMetrics.positionSeconds, 0.5)
                 }
 
-                // Play as soon as the picture is back, wherever mpv put it.
-                leave()
-                holdsAt(pausedAt, model, "away")
-                comeBack()
-                val settles = SystemClock.elapsedRealtime() + 3 * TICK_MILLIS
-                while (model.playerEngine.misplacedPause() == null && !model.ui.value.seeking &&
-                    SystemClock.elapsedRealtime() < settles
-                ) {
-                    SystemClock.sleep(5)
+                // Play while the picture is on its way, and as soon as it is
+                // there, wherever mpv put it.
+                val moments = mapOf<String, () -> Boolean>(
+                    "before the picture" to { model.playerEngine.misplacedPause(beforePlaying = true) != null },
+                    "with the picture" to { model.playerEngine.misplacedPause() != null },
+                )
+                var pausedAgainAt = pausedAt
+                moments.forEach { (moment, reached) ->
+                    leave()
+                    SystemClock.sleep(TICK_MILLIS)
+                    comeBack()
+                    val settles = SystemClock.elapsedRealtime() + 3 * TICK_MILLIS
+                    while (!reached() && !model.ui.value.seeking && SystemClock.elapsedRealtime() < settles) {
+                        SystemClock.sleep(5)
+                    }
+                    onMain { model.togglePaused() }
+                    await("play $moment", model, 60_000) { it.settled() && !it.mpvMetrics.paused }
+                    // Whatever moves it does so by now.
+                    SystemClock.sleep(TICK_MILLIS)
+                    val playsAt = model.ui.value.mpvMetrics.positionSeconds
+                    assertEquals("played $moment", pausedAgainAt, playsAt, 3.0)
+                    onMain { model.togglePaused() }
+                    await("pause after playing $moment", model) { it.paused && it.mpvMetrics.paused }
+                    SystemClock.sleep(TICK_MILLIS)
+                    pausedAgainAt = model.ui.value.userPositionSeconds()
                 }
-                onMain { model.togglePaused() }
-                await("play at once", model, 60_000) { it.settled() && !it.mpvMetrics.paused }
-                assertEquals("plays on from the pause", pausedAt, model.ui.value.mpvMetrics.positionSeconds, 2.0)
-                onMain { model.togglePaused() }
-                await("second pause", model) { it.paused && it.mpvMetrics.paused }
-                SystemClock.sleep(TICK_MILLIS)
-                val pausedAgainAt = model.ui.value.userPositionSeconds()
 
                 onMain { model.skip(1) }
                 val skip = model.ui.value.skipSeconds
