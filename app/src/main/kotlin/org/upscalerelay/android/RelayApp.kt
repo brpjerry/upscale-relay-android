@@ -1820,7 +1820,7 @@ private fun PlayerTouchLayer(
     val context = LocalContext.current
     val activity = context.findActivity()
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val currentPosition by rememberUpdatedState(state.mpvMetrics.positionSeconds)
+    val currentPosition by rememberUpdatedState(state.userPositionSeconds())
     var size by remember { mutableStateOf(IntSize.Zero) }
     var totalDrag by remember { mutableStateOf(Offset.Zero) }
     var dragStart by remember { mutableStateOf(Offset.Zero) }
@@ -2493,7 +2493,7 @@ private fun TrackSheet(viewModel: RelayViewModel, state: RelayUiState, onDismiss
 @Composable
 private fun ChapterSheet(viewModel: RelayViewModel, state: RelayUiState, onDismiss: () -> Unit) {
     val chapters = state.session?.chapters.orEmpty()
-    val position = state.seekPreviewSeconds ?: state.mpvMetrics.positionSeconds
+    val position = state.seekPreviewSeconds ?: state.userPositionSeconds()
     val currentIndex = chapters.indexOfLast { it.startSeconds <= position }
     PlayerSheet(onDismiss) {
         Column(
