@@ -26,8 +26,7 @@ internal class PlaybackControl(
 
     /**
      * Whether something is there to play or to seek in. If not, a play or
-     * pause waits for the stream being made, and a seek is dropped: that
-     * stream starts where the last one stopped.
+     * pause waits for the stream being made, and so does a seek ([seekLater]).
      */
     val ready: Boolean
         get() = ui.value.directLocalFallback || stream != null
@@ -43,6 +42,27 @@ internal class PlaybackControl(
     fun play() {
         if (ui.value.paused) apply(paused = false)
     }
+
+    /**
+     * A seek with no stream to seek in: the next stream of this video starts
+     * there ([nextStart]), and the seek bar shows it until then. Between two
+     * files there is no session, so nothing says which file a seek is for or
+     * how long that is, and it is dropped.
+     */
+    fun seekLater(seconds: Double) = ui.update {
+        val session = it.session
+        it.copy(
+            seekPreviewSeconds = null,
+            seekTargetSeconds = if (session == null) {
+                it.seekTargetSeconds
+            } else {
+                seconds.coerceIn(0.0, session.durationSeconds ?: Double.MAX_VALUE)
+            },
+        )
+    }
+
+    /** Where the stream being made starts, if the last one stopped at [stoppedAt]. */
+    fun nextStart(stoppedAt: Double): Double = ui.value.seekTargetSeconds ?: stoppedAt
 
     private fun apply(paused: Boolean) {
         ui.update { it.copy(paused = paused) }

@@ -9,6 +9,7 @@ import org.junit.Test
 import org.upscalerelay.client.PlaybackSession
 import org.upscalerelay.client.SessionState
 import org.upscalerelay.client.hasStream
+import org.upscalerelay.protocol.SessionInfo
 
 /** Play, pause and seek pressed at moments when there is no stream to act on. */
 class PlaybackControlTest {
@@ -93,6 +94,32 @@ class PlaybackControlTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `the last seek made without a stream is where the next one starts`() {
+        ui.value = ui.value.copy(session = session(durationSeconds = 1_200.0), seekPreviewSeconds = 300.0)
+        assertEquals("without a seek it goes on where it stopped", 60.0, control.nextStart(60.0), 0.0)
+
+        control.seekLater(300.0)
+        assertNull("the drag is over", ui.value.seekPreviewSeconds)
+        assertEquals("the seek bar shows it", 300.0, ui.value.userPositionSeconds(), 0.0)
+        control.seekLater(ui.value.userPositionSeconds() + 85.0)
+        assertEquals(385.0, control.nextStart(60.0), 0.0)
+        control.seekLater(-10.0)
+        assertEquals("back to the start counts too", 0.0, control.nextStart(60.0), 0.0)
+        control.seekLater(5_000.0)
+        assertEquals("never past the end", 1_200.0, control.nextStart(60.0), 0.0)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a seek between two files does not reach the next one`() {
+        ui.value = ui.value.copy(session = null, seekPreviewSeconds = 300.0)
+        control.seekLater(300.0)
+        assertNull(ui.value.seekPreviewSeconds)
+        assertEquals(0.0, control.nextStart(0.0), 0.0)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `the next file plays after a paused one`() {
         control.pause()
         control.fileChangeBegins()
@@ -116,6 +143,13 @@ class PlaybackControlTest {
         control.play()
         assertFalse("taken back", control.pausedForNextFile())
     }
+
+    private fun session(durationSeconds: Double) = SessionInfo(
+        sessionId = "s", mediaPort = 1, uplinkToken = null, downlinkToken = "t", downlinkCodec = "hevc",
+        downlinkWidth = 1, downlinkHeight = 1, downlinkContainer = "matroska", epoch = 0,
+        durationSeconds = durationSeconds, timeBase = null, averageRate = null, fitMode = "fit",
+        resizeAlgorithm = null, model = "m", modelSkippedByBounds = false,
+    )
 
     /** The next stream is ready: published, then started, as the view model does. */
     private fun publish() = FakeSession(SessionState.BUFFERING).also { session ->
