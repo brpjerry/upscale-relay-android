@@ -52,13 +52,13 @@ class RelaySessionController internal constructor(
     private val webSocketFactory: WebSocket.Factory?,
     private val playerConnectTimeoutMillis: Long,
     private val serverHeartbeatWindowMillis: Long = SERVER_HEARTBEAT_WINDOW_MILLIS,
-) : Closeable {
+) : Closeable, PlaybackSession {
     constructor(host: String, port: Int = 8590, attachmentCacheRoot: Path? = null) :
         this(host, port, attachmentCacheRoot, null, PLAYER_CONNECT_TIMEOUT_MILLIS)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateMachine = SessionStateMachine()
-    val state: StateFlow<SessionState> = stateMachine.state
+    override val state: StateFlow<SessionState> = stateMachine.state
     private val mutableFailure = MutableStateFlow<FailureDetail?>(null)
     val failure: StateFlow<FailureDetail?> = mutableFailure.asStateFlow()
     private val mutableStats = MutableStateFlow(TransportStats())
@@ -152,7 +152,7 @@ class RelaySessionController internal constructor(
     private var openedServerId: String? = null
 
     suspend fun connect(display: DisplaySize, librarySort: String? = null): ConnectedLibrary {
-        check(!closed.get())
+        check(!closed.get()) { "This server connection is already closed." }
         teardownResult.set(null)
         stateMachine.transition(SessionState.CONNECTING)
         return try {
@@ -339,7 +339,7 @@ class RelaySessionController internal constructor(
         /** How much video the server keeps buffered here (§5); null keeps its default. */
         bufferTargetMillis: Long? = null,
     ): PlaybackEndpoint {
-        check(state.value == SessionState.BROWSING)
+        check(state.value == SessionState.BROWSING) { "The server connection is not ready to open a video." }
         stateMachine.transition(SessionState.OPENING)
         return try {
             val caps = requireNotNull(capabilities)
@@ -496,7 +496,7 @@ class RelaySessionController internal constructor(
         /** How much video the server keeps buffered here (§5); null keeps its default. */
         bufferTargetMillis: Long? = null,
     ): PlaybackEndpoint {
-        check(state.value == SessionState.BROWSING)
+        check(state.value == SessionState.BROWSING) { "The server connection is not ready to open a video." }
         stateMachine.transition(SessionState.OPENING)
         return try {
             val caps = requireNotNull(capabilities)
@@ -603,27 +603,28 @@ class RelaySessionController internal constructor(
         }
     }
 
-    fun startServerPlayback() {
-        check(state.value == SessionState.BUFFERING)
+    override fun startServerPlayback(paused: Boolean) {
+        check(state.value == SessionState.BUFFERING) { "The video is not ready to play yet." }
         seekProgressTracker.begin(currentEpoch.get())
         startSeekWatchdog(currentEpoch.get())
         synchronized(playbackStateLock) { sendPlayIntent(paused = false) }
+        if (paused) setPaused(true)
     }
 
-    fun setPaused(paused: Boolean) = synchronized(playbackStateLock) {
+    override fun setPaused(paused: Boolean) = synchronized(playbackStateLock) {
         val current = state.value
+        check(current.hasStream) { "The video is still opening or reconnecting." }
         if (current == SessionState.SEEKING) {
             sendPlayIntent(paused)
             desiredPaused.set(paused)
             return@synchronized
         }
+        if (paused == (current == SessionState.PAUSED)) return@synchronized
         if (paused) {
-            check(current == SessionState.PLAYING || current == SessionState.BUFFERING)
             sendPlayIntent(paused = true)
             desiredPaused.set(true)
             stateMachine.transition(SessionState.PAUSED)
         } else {
-            check(current == SessionState.PAUSED)
             sendPlayIntent(paused = false)
             desiredPaused.set(false)
             stateMachine.transition(SessionState.PLAYING)
@@ -638,7 +639,7 @@ class RelaySessionController internal constructor(
     private fun sendPlayIntent(paused: Boolean) {
         playIntent = if (paused) "paused" else "playing"
         if (mutableResuming.value) return
-        val channel = requireNotNull(control)
+        val channel = requireNotNull(control) { "not connected" }
         try {
             if (paused) channel.pause() else channel.play()
         } catch (error: Throwable) {
@@ -658,11 +659,7 @@ class RelaySessionController internal constructor(
      */
     suspend fun seek(targetPts: Long, displayTarget: DisplayTarget? = null): PlaybackEndpoint = seekMutex.withLock {
         synchronized(playbackStateLock) {
-            check(
-                state.value in setOf(
-                    SessionState.PLAYING, SessionState.PAUSED, SessionState.BUFFERING, SessionState.SEEKING,
-                ),
-            )
+            check(state.value.hasStream) { "The video is not ready to seek yet." }
             stateMachine.transition(SessionState.SEEKING)
         }
         suppressBufferReports.set(true)

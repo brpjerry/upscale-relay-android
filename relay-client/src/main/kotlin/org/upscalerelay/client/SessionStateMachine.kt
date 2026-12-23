@@ -17,6 +17,11 @@ enum class SessionState {
     FAILED,
 }
 
+/** Whether a session in this state has a stream, which play, pause and seek act on. */
+val SessionState.hasStream: Boolean
+    get() = this == SessionState.BUFFERING || this == SessionState.SEEKING ||
+        this == SessionState.PLAYING || this == SessionState.PAUSED
+
 class SessionStateMachine {
     private val mutableState = MutableStateFlow(SessionState.DISCONNECTED)
     val state: StateFlow<SessionState> = mutableState.asStateFlow()

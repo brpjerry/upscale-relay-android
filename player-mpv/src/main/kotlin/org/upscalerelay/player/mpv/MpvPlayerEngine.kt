@@ -174,7 +174,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     }
 
     fun load(request: RelayLoad) = synchronized(lock) {
-        check(initialized && !closed)
+        check(initialized && !closed) { "The video player is not running." }
         require(request.streamUrl.startsWith("tcp://127.0.0.1:")) {
             "mpv input must be the private loopback stream"
         }
@@ -193,7 +193,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     }
 
     fun loadDirect(url: String, startSeconds: Double = 0.0) = synchronized(lock) {
-        check(initialized && !closed)
+        check(initialized && !closed) { "The video player is not running." }
         require(url.startsWith("http://127.0.0.1:")) { "direct local input must use the private HTTP bridge" }
         val request = MpvLoadRequest(url, null, startSeconds.coerceAtLeast(0.0))
         mutableState.value = MpvPlaybackState.LOADING
@@ -283,7 +283,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
     /** Stop the old live Matroska demuxer before its localhost socket closes. */
     fun prepareReload() {
         synchronized(lock) {
-            check(initialized && !closed)
+            check(initialized && !closed) { "The video player is not running." }
             reloading = true
             pendingLoad = null
             pendingExternalMedia = null
@@ -506,7 +506,7 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         output: VideoOutput = VideoOutput.Sdr,
         coversView: Boolean = true,
     ) = synchronized(lock) {
-        check(initialized && !closed)
+        check(initialized && !closed) { "The video player is not running." }
         // Loads and the view both run on the main thread: a PQ request
         // answered with the SDR surface is a relay that could not be made.
         if (requested is VideoOutput.Pq && output == VideoOutput.Sdr) hdrUnavailable = true
