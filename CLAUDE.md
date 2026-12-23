@@ -513,6 +513,15 @@ is specific to this app.
   watchdog in `handleWatchdogs` reloads the epoch at the audio position
   instead; it is bounded by a cooldown because the gap reopens for as long as
   the Surface is gone.
+- **A paused video keeps its position while the Surface is away.** mpv
+  restarts its decoder when the Surface goes and again when it comes back, and
+  each time lands on a later keyframe of the relay stream, so its `time-pos`
+  moves although nothing plays. `PausedPosition` in the engine holds the
+  position (counted from what was heard, if the pause came after the Surface
+  went) for everything that reads `mpvMetrics.positionSeconds` (seek bar,
+  skips, saved progress, reconnects) until the user plays or seeks, and
+  `restorePausedPosition` reloads there, still paused, once the Surface is
+  back. Only `observedTimePos` in the engine is mpv's own reading.
 
 ## Known issues
 
