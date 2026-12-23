@@ -102,6 +102,22 @@ class AudioFocusTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `an interruption that turns out to be for good, or a closed video, plays nothing later`() {
+        for (end in listOf<() -> Unit>({ focus.changed(AudioManager.AUDIOFOCUS_LOSS) }, focus::release)) {
+            press(pause = false)
+            focus.changed(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+            end()
+            focus.changed(AudioManager.AUDIOFOCUS_GAIN)
+            assertTrue(paused)
+            focus.release()
+            val before = requests
+            press(pause = false)
+            assertEquals("the next start asks again", before + 1, requests)
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `the focus coming back starts nothing where the app may not play`() {
         focus.take()
         focus.changed(AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)

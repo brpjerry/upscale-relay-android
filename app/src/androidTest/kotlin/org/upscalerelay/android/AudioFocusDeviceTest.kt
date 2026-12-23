@@ -106,7 +106,7 @@ class AudioFocusDeviceTest {
                     body(model)
                 } finally {
                     onMain { model.closePlayback() }
-                    await("close", model) { it.playingPath == null }
+                    await("close", model) { it.playingPath == null && !it.directLocalFallback }
                     runBlocking {
                         preferences.setHost(original.host)
                         preferences.setPort(original.port)

@@ -1871,7 +1871,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         audioFocus.keepAsIs()
         // A stream that began paused did not take the audio focus, and another
         // app may have taken it since. A stream still being made takes it when
-        // it starts (startSystemMediaIntegration).
+        // it starts (takeAudioFocusOrPause).
         if (!paused && mediaSession != null && playback.ready && !audioFocus.take()) {
             reportRefusedAudio()
             return
@@ -1884,6 +1884,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Plays a relay stream just published, or holds it on its first frame if it was paused while it was made. */
     private fun startStream(active: RelaySessionController, endpoint: PlaybackEndpoint) {
+        takeAudioFocusOrPause()
         playerEngine.setPanscan(0.0)
         playback.start(active) { loadRelayEndpoint(endpoint) }
         startMetrics(active)
@@ -2284,6 +2285,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             stopPlayerForDisposal()
             val cleanupError = runPlaybackCatching { disposeController() }.exceptionOrNull()
             delay(100)
+            takeAudioFocusOrPause()
             playerEngine.setPaused(mutableUi.value.paused)
             playerEngine.loadDirect(bridge.url, position)
             mutableUi.value = mutableUi.value.copy(
@@ -2944,7 +2946,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Creates the MediaSession, takes audio focus, and raises the service. */
+    /** Creates the MediaSession, listens for lost headphones, and raises the service. */
     private fun startSystemMediaIntegration() {
         if (mediaSession == null) {
             mediaSession = MediaSession(getApplication(), "upscale-relay").apply {
@@ -2979,12 +2981,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             title = mutableUi.value.playingPath?.substringAfterLast('/') ?: "",
             playing = !mutableUi.value.paused,
         )
-        // A paused stream makes no sound, and taking the focus would stop
-        // whatever else is playing. Resuming takes it (setPaused).
-        if (!mutableUi.value.paused && !audioFocus.take()) {
-            reportRefusedAudio()
-            pauseForSystem()
-        }
         registerNoisyReceiver()
         runPlaybackCatching { PlaybackService.start(getApplication()) }
     }
@@ -3029,6 +3025,18 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             audio.abandonAudioFocusRequest(request)
         }
         focusRequest = null
+    }
+
+    /**
+     * Before a stream or the original loads: mpv is told to play or pause with
+     * the load itself, so a refusal that came after it could be overruled.
+     */
+    private fun takeAudioFocusOrPause() {
+        // A paused stream makes no sound, and taking the focus would stop
+        // whatever else is playing. Resuming takes it (setPaused).
+        if (mutableUi.value.paused || audioFocus.take()) return
+        reportRefusedAudio()
+        mutableUi.update { it.copy(paused = true) }
     }
 
     /** During a call, for example. The video stays paused; pressing play tries again. */
