@@ -4,7 +4,9 @@ plugins {
 
 android {
     namespace = "org.upscalerelay.demux"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig { minSdk = 29 }
 

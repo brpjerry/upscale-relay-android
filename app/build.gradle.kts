@@ -29,7 +29,9 @@ val canSignRelease = releaseKeystore != null &&
 
 android {
     namespace = "org.upscalerelay.android"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) { minorApiLevel = 1 }
+    }
 
     defaultConfig {
         applicationId = "org.upscalerelay.android"
