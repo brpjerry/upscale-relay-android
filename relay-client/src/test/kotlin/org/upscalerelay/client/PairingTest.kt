@@ -84,6 +84,7 @@ class PairingTest {
         pairReply = 200 to """{"device_id":"d1","credential":"${credential.value}"""
         val error = runCatching { pairWithServer("127.0.0.1", port, "123456", "Tablet") }.exceptionOrNull()!!
         assertFalse(credential.value in error.stackTraceToString())
+        assertFalse("the server was reached", classifyFailure(error).recoverable)
     }
 
     // Bugs caught: 0, False positives: 0

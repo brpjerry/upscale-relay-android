@@ -158,7 +158,7 @@ internal class ControlChannel(
             null // The parser's own error would quote the credential.
         }
         val value = reply?.get("credential")?.let { it as? JsonPrimitive }?.contentOrNull
-            ?: throw IOException("The server paired this device without a credential.")
+            ?: throw IllegalArgumentException("The server's answer to the code was not usable. Try again with a new code.")
         return ServerCredential(value)
     }
 

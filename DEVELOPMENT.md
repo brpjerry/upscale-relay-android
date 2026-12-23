@@ -25,9 +25,11 @@ Ultra:
   Picture-in-Picture, typed mpv preferences (display-resample,
   interpolation, scaler), keyboard shortcuts, and watch-position resume for
   both sources.
-- Pairing with a server that lets in paired devices only.
 - Remaining: S Pen/DeX hands-on smoke, a PGS/VobSub bitmap-subtitle sample,
   and Phase 6 (SMB, endurance, release hardening).
+
+Pairing with a server that lets in paired devices only was added in December
+2026. It was checked in an Android 16 tablet emulator, not yet on a tablet.
 
 ## Verification workflow (server source)
 
