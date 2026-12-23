@@ -126,6 +126,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val disposalMutex = Mutex()
     private val loggingMutex = Mutex()
+    private val actionConnectMutex = Mutex()
     private val actionErrors = CoroutineExceptionHandler { _, error ->
         AppLog.e(TAG, "playback action failed: ${error.message}")
         mutableUi.update { it.copy(busy = false, seeking = false, reconnecting = null, error = error.message) }
@@ -1093,21 +1094,24 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      * talk to. Returns null — with the reason in `error` — when the server
      * cannot be reached.
      *
+     * One at a time: a library request and an open that waited for the same
+     * close share the connection the first of them makes.
+     *
      * Never call this from closingJob or backgroundConnectJob themselves.
      */
-    private suspend fun connectionForAction(): RelaySessionController? {
+    private suspend fun connectionForAction(): RelaySessionController? = actionConnectMutex.withLock {
         closingJob?.join()
         backgroundConnectJob?.join()
         quietConnectJob?.join()
-        controller?.takeIf { it.state.value == SessionState.BROWSING }?.let { return it }
+        controller?.takeIf { it.state.value == SessionState.BROWSING }?.let { return@withLock it }
         val host = mutableUi.value.host.trim()
         val port = mutableUi.value.port.toIntOrNull()
         if (host.isBlank() || port == null || port !in 1..65535) {
             mutableUi.update { it.copy(error = "Enter a valid host and port.") }
-            return null
+            return@withLock null
         }
         connectInternal(host, port, visible = false, resetPlayback = false)
-        return controller?.takeIf { it.state.value == SessionState.BROWSING }
+        controller?.takeIf { it.state.value == SessionState.BROWSING }
     }
 
     /**
@@ -2190,10 +2194,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // The pause ends here too, not after the teardown: by then the next
             // video may be opening, with a pause of its own.
             mutableUi.update { it.copy(endpoint = null, playingPath = null, paused = false) }
+            // Only the open in flight now: another can start while this waits.
+            val openBefore = openingJob
+            openingJob = null
             settingsJob?.cancelAndJoin()
             settingsJob = null
-            openingJob?.cancelAndJoin()
-            openingJob = null
+            openBefore?.cancelAndJoin()
             closing?.join()
             backgroundConnectJob?.cancelAndJoin()
             val host = mutableUi.value.host.trim()
@@ -2300,10 +2306,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (resumePendingPlayback("retry")) return
         if (closingJob?.isActive == true) return
         closingJob = viewModelScope.launch(actionErrors) {
+            // Only the open in flight now: another can start while this waits.
+            val openBefore = openingJob
+            openingJob = null
             settingsJob?.cancelAndJoin()
             settingsJob = null
-            openingJob?.cancelAndJoin()
-            openingJob = null
+            openBefore?.cancelAndJoin()
             activeOrigin = null
             streamOpenedWith = null
             reconnectExhausted = false

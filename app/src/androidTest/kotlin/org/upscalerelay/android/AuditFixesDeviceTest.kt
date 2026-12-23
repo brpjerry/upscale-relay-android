@@ -163,8 +163,11 @@ class AuditFixesDeviceTest {
             awaitOpen(2) { model.ui.value }
             await("the local file is refused", model) { !it.busy && it.error != null && it.playingPath == uri }
 
+            val hellos = relay.hellos.get()
+            val sort = model.ui.value.librarySort
             onMain {
                 model.closePlayback()
+                model.setLibrarySort(LibrarySort.entries.first { it != sort })
                 model.openFile(child(model, "show.mkv"))
             }
             awaitOpen(3, { assertEquals("next must not close the new video", "show.mkv", it.playingPath) }) {
@@ -172,6 +175,7 @@ class AuditFixesDeviceTest {
                 model.ui.value
             }
             await("the server's file is refused", model) { !it.busy && it.error != null }
+            assertEquals("the open and the listing share one connection", hellos + 1, relay.hellos.get())
 
             onMain { model.closePlayback() }
             await("closing alone ends usable", model, 30_000) {

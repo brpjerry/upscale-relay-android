@@ -36,7 +36,12 @@ class FakeRelay(
 ) : AutoCloseable {
     private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val connections = CopyOnWriteArrayList<Socket>()
+
+    /** Counted after [openDelayMillis], just before the refusal goes out. */
     val openRequests = AtomicInteger()
+
+    /** Control connections that said hello. */
+    val hellos = AtomicInteger()
 
     /** "path|cursor|sort" for every library request, in arrival order. */
     val libraryRequests = CopyOnWriteArrayList<String>()
@@ -164,7 +169,10 @@ class FakeRelay(
 
     private fun respond(output: OutputStream, type: String) {
         val reply = when (type) {
-            "hello" -> capabilities()
+            "hello" -> {
+                hellos.incrementAndGet()
+                capabilities()
+            }
             "open_session" -> {
                 Thread.sleep(openDelayMillis)
                 openRequests.incrementAndGet()
