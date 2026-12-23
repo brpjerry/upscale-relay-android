@@ -20,6 +20,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -138,6 +140,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -1595,9 +1598,28 @@ private fun PlayerScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    // Space and the arrows belong to the player: the picture has the key focus
+    // (MpvSurfaceView), and gets it back after a touch and when the controls
+    // go. Tab moves it to a button, which Space and Enter then press.
+    var picture by remember { mutableStateOf<View?>(null) }
+    LaunchedEffect(picture) { picture?.requestFocus() }
+    LaunchedEffect(controlsVisible) { if (!controlsVisible) picture?.requestFocus() }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    picture?.requestFocus()
+                }
+            },
+    ) {
         AndroidView(
-            factory = { context -> MpvSurfaceView(context).apply { engine = viewModel.playerEngine } },
+            factory = { context ->
+                MpvSurfaceView(context).apply { engine = viewModel.playerEngine }.also { picture = it }
+            },
             update = { it.engine = viewModel.playerEngine },
             // The engine lives in the ViewModel: let go of the view, and with
             // it the Activity, when the player leaves.
