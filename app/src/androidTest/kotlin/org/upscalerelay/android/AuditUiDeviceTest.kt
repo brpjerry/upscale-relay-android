@@ -6,6 +6,7 @@ import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityManager
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.Role
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
@@ -293,6 +295,8 @@ class AuditUiDeviceTest {
      * plain one brought the status and navigation bars back over the picture
      * for as long as it was open.
      */
+    // Bugs caught: 0, False positives: 2 (Android's one-time full-screen message
+    // took the Back; an open notification shade did)
     @Test
     fun aPlayerSheetLeavesTheSystemBarsHidden() = withClipPlaying {
         // Whether the bars show at any moment of the next second and a half:
@@ -337,6 +341,125 @@ class AuditUiDeviceTest {
         }
     }
 
+    /**
+     * Keys pressed right after a touch reach the player. Android spent the
+     * first Space or arrow on moving the key focus to a button, "Back to
+     * library" first, and Space then pressed that. The touches and keys go
+     * through the system here: Compose's own test input skips that step.
+     */
+    // Bugs caught: 0, False positives: 1 (an open notification shade took the keys)
+    @Test
+    fun keysReachThePlayerRightAfterATapOnThePicture() = withClipPlaying {
+        val skip = 50
+        onModel { it.setSkipSeconds(skip) }
+        for (shown in listOf(true, false)) {
+            tapPictureUntil(controlsShown = shown)
+            press(KeyEvent.KEYCODE_SPACE)
+            awaitModel { it.paused }
+            press(KeyEvent.KEYCODE_SPACE)
+            awaitModel { !it.paused }
+
+            tapPictureUntil(controlsShown = shown)
+            val from = model().ui.value.userPositionSeconds()
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            awaitModel { it.userPositionSeconds() > from + skip / 2 }
+            tapPictureUntil(controlsShown = shown)
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            awaitModel { it.userPositionSeconds() < from + skip / 2 }
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun tabReachesAButtonThatSpaceAndEnterPressUntilTheNextTouch() = withClipPlaying {
+        val inSheet = "Player preferences apply"
+        for (key in listOf(KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER)) {
+            tapPictureUntil(controlsShown = true)
+            tabTo("Playback settings")
+            press(key)
+            awaitText(inSheet, substring = true)
+            press(KeyEvent.KEYCODE_BACK)
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasText(inSheet, substring = true)).fetchSemanticsNodes().isEmpty()
+            }
+            assertFalse("the key was the button's", model().ui.value.paused)
+
+            tapPictureUntil(controlsShown = false)
+            press(KeyEvent.KEYCODE_SPACE)
+            awaitModel { it.paused }
+            press(KeyEvent.KEYCODE_SPACE)
+            awaitModel { !it.paused }
+        }
+    }
+
+    /** The focus goes back to the picture when its button goes, and stays on one that remains. */
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun hidingTheControlsTakesTheKeysOnlyFromTheirOwnButtons() = withClipPlaying(
+        start = {
+            tabTo("Play original")
+            hideControlsByWaiting()
+            press(KeyEvent.KEYCODE_ENTER)
+        },
+    ) {
+        tapPictureUntil(controlsShown = true)
+        tabTo("Playback settings")
+        hideControlsByWaiting()
+        press(KeyEvent.KEYCODE_SPACE)
+        awaitModel { it.paused }
+    }
+
+    private fun hideControlsByWaiting() {
+        val controls = compose.onNodeWithContentDescription("Playback position")
+        controls.assertExists()
+        // The player gives them longer where Android's accessibility settings ask for it.
+        val content = AccessibilityManager.FLAG_CONTENT_ICONS or
+            AccessibilityManager.FLAG_CONTENT_TEXT or AccessibilityManager.FLAG_CONTENT_CONTROLS
+        val timeout = context.getSystemService(AccessibilityManager::class.java)
+            .getRecommendedTimeoutMillis(4_000, content)
+        compose.mainClock.advanceTimeBy(timeout + 1_000L)
+        controls.assertDoesNotExist()
+    }
+
+    /** A narrow window shows the player's buttons as icons, without their text. */
+    private fun tabTo(button: String) {
+        val target = (hasText(button) or hasContentDescription(button)) and isFocused()
+        var tabs = 0
+        while (compose.onAllNodes(target).fetchSemanticsNodes().isEmpty()) {
+            check(tabs++ < 25) { "Tab never reached $button" }
+            press(KeyEvent.KEYCODE_TAB)
+        }
+    }
+
+    private fun press(keyCode: Int) {
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(keyCode)
+        compose.waitForIdle()
+    }
+
+    /** At least one tap, as a finger makes it, and as many as it takes. */
+    private fun tapPictureUntil(controlsShown: Boolean) {
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val at = compose.runOnIdle {
+            val player = compose.activity.window.decorView
+            val corner = IntArray(2).also(player::getLocationOnScreen)
+            Offset(corner[0] + player.width / 2f, corner[1] + player.height / 2f)
+        }
+        repeat(3) {
+            val down = SystemClock.uptimeMillis()
+            for ((action, after) in listOf(MotionEvent.ACTION_DOWN to 0L, MotionEvent.ACTION_UP to 40L)) {
+                val event = MotionEvent.obtain(down, down + after, action, at.x, at.y, 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                check(automation.injectInputEvent(event, true)) { "the system took no touch" }
+                event.recycle()
+            }
+            compose.waitForIdle()
+            val shown = compose.onAllNodes(hasContentDescription("Playback position"))
+                .fetchSemanticsNodes().isNotEmpty()
+            if (shown == controlsShown) return
+        }
+        error("the controls did not ${if (controlsShown) "show" else "hide"}")
+    }
+
     private fun centreInWindow(description: String): Offset =
         compose.onNodeWithContentDescription(description).fetchSemanticsNode().boundsInWindow.center
 
@@ -371,9 +494,12 @@ class AuditUiDeviceTest {
     /**
      * Plays the generated clip through the original-file fallback, so the
      * player and its controls are up without a relay server, and closes it
-     * afterwards.
+     * afterwards. [start] chooses the original on the relay's refusal.
      */
-    private fun withClipPlaying(body: () -> Unit) {
+    private fun withClipPlaying(
+        start: () -> Unit = { onModel { it.playLocalFallback() } },
+        body: () -> Unit,
+    ) {
         val file = File(context.filesDir, "audit-clip-150s.mp4")
         assumeTrue("push audit-clip-150s.mp4 into the debug app's files directory", file.isFile)
         val uri = Uri.fromFile(file).toString()
@@ -389,7 +515,7 @@ class AuditUiDeviceTest {
                 awaitModel { it.sessionState == SessionState.BROWSING && !it.busy && it.capabilities != null }
                 onModel { it.openLocalDocument(uri) }
                 awaitModel(30_000) { !it.busy && it.error != null && it.playingPath != null }
-                onModel { it.playLocalFallback() }
+                start()
                 awaitModel(30_000) {
                     it.directLocalFallback && it.playerState == MpvPlaybackState.PLAYING &&
                         it.mpvMetrics.positionSeconds > 1.0
@@ -397,7 +523,10 @@ class AuditUiDeviceTest {
                 body()
             } finally {
                 compose.mainClock.autoAdvance = true
-                onModel { it.closePlayback() }
+                onModel {
+                    it.setSkipSeconds(original.skipSeconds)
+                    it.closePlayback()
+                }
                 awaitModel(30_000) { it.playingPath == null }
                 restorePreferences()
             }
