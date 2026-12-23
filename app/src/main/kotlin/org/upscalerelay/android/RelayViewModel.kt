@@ -71,7 +71,7 @@ import org.upscalerelay.demux.AndroidMediaSource
 import org.upscalerelay.demux.LocalDocumentHttpServer
 import org.upscalerelay.demux.LocalDocumentBrowser
 import org.upscalerelay.demux.LocalDocumentEntry
-import org.upscalerelay.player.mpv.MediaAuthorization
+import org.upscalerelay.player.mpv.ExternalMedia
 import org.upscalerelay.player.mpv.MpvMetrics
 import org.upscalerelay.player.mpv.MpvPlaybackState
 import org.upscalerelay.player.mpv.MpvPlayerEngine
@@ -3261,9 +3261,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         playerEngine.load(
             RelayLoad(
                 streamUrl = endpoint.localUrl,
-                externalMediaUrl = endpoint.originalMediaUrl,
-                externalMediaAuthorization = endpoint.originalMediaCredential
-                    ?.let { MediaAuthorization(it.authorization) },
+                externalMedia = endpoint.originalMediaUrl
+                    ?.let { ExternalMedia(it, endpoint.originalMediaCredential?.authorization) },
                 subtitleFontsDirectory = endpoint.subtitleFontsDirectory,
                 auxMode = when {
                     endpoint.auxTracks == "muxed" -> RelayAuxMode.MUXED

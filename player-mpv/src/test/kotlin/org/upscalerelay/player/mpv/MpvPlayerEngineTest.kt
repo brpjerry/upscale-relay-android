@@ -74,16 +74,16 @@ class MpvPlayerEngineTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
-    fun `a load sends the header it was given and never the last one's`() {
-        fun commands(authorization: MediaAuthorization?) = httpHeaderCommands(authorization).map { it.toList() }
+    fun `original media gets the header it was given and never the last one's`() {
+        fun commands(authorization: String?) = httpHeaderCommands(authorization).map { it.toList() }
         val clear = listOf("change-list", "http-header-fields", "clr", "")
         assertEquals(listOf(clear), commands(null))
-        val secret = MediaAuthorization("Bearer a,b")
         assertEquals(
             listOf(clear, listOf("change-list", "http-header-fields", "append", "Authorization: Bearer a,b")),
-            commands(secret),
+            commands("Bearer a,b"),
         )
-        assertEquals(false, "a,b" in RelayLoad("tcp://", null, secret, null, RelayAuxMode.NONE).toString())
+        val load = RelayLoad("tcp://", ExternalMedia("http://", "Bearer a,b"), null, RelayAuxMode.EXTERNAL)
+        assertEquals(false, "a,b" in load.toString())
     }
 
     @Test

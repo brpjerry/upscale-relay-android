@@ -129,9 +129,9 @@ is specific to this app.
   (`ServerCredential`, PROTOCOL.md §7.1). Every controller is made by
   `newController`, which looks it up for its address; `ControlChannel` adds it
   to every request except attachments, which have a token of their own. mpv
-  gets it for the server's `/media` through `http-header-fields`, which each
-  load sets anew: the option outlives a load, and a header left over would go
-  to the next file's source. It is stored in `PairedServers`, not DataStore,
+  gets it for the server's `/media` through `http-header-fields`, set just
+  before the tracks are attached and cleared by every load: the option outlives
+  a load, and a header left over would go to the next file's source. It is stored in `PairedServers`, not DataStore,
   so the settings backup cannot contain it. The same goes for the pairing
   code: not in `RelayUiState`, not in a log.
 - `--start=<target>` on the load does not fix the first rule's problem (the
