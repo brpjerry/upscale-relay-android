@@ -152,8 +152,12 @@ internal class ControlChannel(
         val request = Request.Builder().url(httpUrl("pair"))
             .post(body.toString().toRequestBody("application/json".toMediaType()))
             .build()
-        val reply = requestJson(request, "POST /pair", 15_000)
-        val value = reply["credential"]?.jsonPrimitive?.contentOrNull
+        val reply = try {
+            requestJson(request, "POST /pair", 15_000)
+        } catch (_: IllegalArgumentException) {
+            null // The parser's own error would quote the credential.
+        }
+        val value = reply?.get("credential")?.let { it as? JsonPrimitive }?.contentOrNull
             ?: throw IOException("The server paired this device without a credential.")
         return ServerCredential(value)
     }
@@ -642,7 +646,7 @@ open class RelayServerException protected constructor(
 /** Another control connection resumed this one's session (§1.2): it is not this client's any more. */
 class SessionTakenOverException : IOException("The session was resumed on another connection")
 
-/** The server answered a GET, but not with what was asked for. */
+/** The server answered a request, but not with what was asked for. */
 class RelayHttpStatusException(what: String, val status: Int) : IOException("$what failed with HTTP $status")
 
 internal fun serverFileOpenMessage(

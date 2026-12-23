@@ -80,6 +80,14 @@ class PairingTest {
 
     // Bugs caught: 0, False positives: 0
     @Test(timeout = 20_000)
+    fun `an answer cut short fails without quoting the credential`() = runBlocking {
+        pairReply = 200 to """{"device_id":"d1","credential":"${credential.value}"""
+        val error = runCatching { pairWithServer("127.0.0.1", port, "123456", "Tablet") }.exceptionOrNull()!!
+        assertFalse(credential.value in error.stackTraceToString())
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test(timeout = 20_000)
     fun `a server without pairing is told apart from a refused code`() = runBlocking {
         pairReply = 404 to "404: Not Found"
         assertEquals(404, (pairingError() as RelayHttpStatusException).status)

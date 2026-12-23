@@ -7,7 +7,7 @@ background playback, Picture-in-Picture, typed mpv preferences, keyboard
 input, and the UI consistency pass all passed on the target tablet, on top
 of Phase 5's discovery/recovery gates (see
 [ANDROID_DEVICE_NOTES.md](ANDROID_DEVICE_NOTES.md#phase-55-device-results--2026-07-17)).
-Pairing/authorization stays deferred until the server implements it. Phase 2
+Pairing with a server that asks for it was added in December 2026. Phase 2
 bitmap-subtitle validation remains open because the current library has no
 PGS or VobSub sample**.
 Architecture Option B is implemented as a new Kotlin/Jetpack
@@ -45,7 +45,7 @@ hardware decode, and crash-free Android lifecycle handling.
 - One active player/session per application process, matching the server's
   one-session-per-control-connection model.
 - Trusted-LAN cleartext `ws://`, `http://`, and TCP are allowed initially.
-  Pairing, authorization, and TLS belong to a later security phase.
+  A server can let in paired devices only; TLS belongs to a later phase.
 
 ## Proposed module layout
 

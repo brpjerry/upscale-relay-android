@@ -451,12 +451,15 @@ private fun LocalDestination(viewModel: RelayViewModel, state: RelayUiState) {
             viewModel.openLocalTree(uri.toString())
         }
     }
-    BackHandler(enabled = state.localCanGoUp) { viewModel.upLocalDirectory() }
-    Column(Modifier.fillMaxSize().padding(contentPadding())) {
+    val needsServer = state.capabilities == null || state.pairingHere != null
+    BackHandler(enabled = state.localCanGoUp && !needsServer) { viewModel.upLocalDirectory() }
+    // The files scroll by themselves.
+    val scrolling = if (needsServer) Modifier.verticalScroll(rememberScrollState()) else Modifier
+    Column(Modifier.fillMaxSize().then(scrolling).padding(contentPadding())) {
         DestinationHeader("Local files", "Android document picker · persisted read access")
         state.errorBesidePairing?.let { InlineError(it, viewModel::dismissError) }
         Spacer(Modifier.height(24.dp))
-        if (state.capabilities == null || state.pairingHere != null) {
+        if (needsServer) {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(24.dp)) {
                     Text("Connect to the upscale server first", style = MaterialTheme.typography.titleMedium)

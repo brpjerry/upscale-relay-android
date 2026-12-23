@@ -2520,10 +2520,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         // A connect that never got in asks for itself.
                         if (failure.kind == FailureKind.PAIRING_REQUIRED) {
                             if (established) askToPair(value.host, value.port)
-                            if (mutableUi.value.playingPath == null) {
-                                mutableUi.update { it.copy(busy = false) }
-                                return@collectLatest
-                            }
+                            if (mutableUi.value.playingPath == null) return@collectLatest
                         }
                         if (maybeAutoResume(failure)) return@collectLatest
                         // An open ends its own loading state. The connection

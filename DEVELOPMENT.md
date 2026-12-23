@@ -25,9 +25,9 @@ Ultra:
   Picture-in-Picture, typed mpv preferences (display-resample,
   interpolation, scaler), keyboard shortcuts, and watch-position resume for
   both sources.
+- Pairing with a server that lets in paired devices only.
 - Remaining: S Pen/DeX hands-on smoke, a PGS/VobSub bitmap-subtitle sample,
-  pairing/authentication (blocked on server support), and Phase 6 (SMB,
-  endurance, release hardening).
+  and Phase 6 (SMB, endurance, release hardening).
 
 ## Verification workflow (server source)
 
