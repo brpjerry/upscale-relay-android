@@ -131,6 +131,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -1558,6 +1559,18 @@ private fun PlayerScreen(
         }
     }
     val sheetOpen = trackSheetVisible || settingsSheetVisible || chapterSheetVisible || modelSheetVisible
+
+    // Space and the arrows belong to the player: the picture has the key focus
+    // (MpvSurfaceView), and gets it back after a touch and when the control
+    // that has it goes. Tab moves it to a button, which Space and Enter press.
+    var picture by remember { mutableStateOf<View?>(null) }
+    var controlsFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(picture) { picture?.requestFocus() }
+    fun hideControls() {
+        // Not from a button that stays, such as "Play original" on an error.
+        if (controlsFocused) picture?.requestFocus()
+        controlsVisible = false
+    }
     LaunchedEffect(
         controlsVisible,
         controlsLocked,
@@ -1576,7 +1589,7 @@ private fun PlayerScreen(
                     4_000, containsIcons = true, containsText = true, containsControls = true,
                 ) ?: 4_000,
             )
-            controlsVisible = false
+            hideControls()
         }
     }
     LaunchedEffect(lockedButtonVisible, controlsLocked, lockedButtonRequests, unlockPressed) {
@@ -1597,13 +1610,6 @@ private fun PlayerScreen(
             gestureMessage = null
         }
     }
-
-    // Space and the arrows belong to the player: the picture has the key focus
-    // (MpvSurfaceView), and gets it back after a touch and when the controls
-    // go. Tab moves it to a button, which Space and Enter then press.
-    var picture by remember { mutableStateOf<View?>(null) }
-    LaunchedEffect(picture) { picture?.requestFocus() }
-    LaunchedEffect(controlsVisible) { if (!controlsVisible) picture?.requestFocus() }
 
     Box(
         Modifier
@@ -1661,9 +1667,10 @@ private fun PlayerScreen(
                     onModels = { modelSheetVisible = true },
                     interactionSource = chromeInteractionSource,
                     onScrubbingChange = { scrubbing = it },
+                    onFocusChange = { controlsFocused = it },
                     onLock = {
                         controlsLocked = true
-                        controlsVisible = false
+                        hideControls()
                         lockedButtonVisible = true
                         gestureMessage = null
                     },
@@ -1935,13 +1942,19 @@ private fun PlayerChrome(
     onModels: () -> Unit,
     interactionSource: MutableInteractionSource,
     onScrubbingChange: (Boolean) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
     onLock: () -> Unit,
 ) {
     val chapters = state.session?.chapters.orEmpty()
     val currentChapter = chapters.lastOrNull { it.startSeconds <= position }
     val compactActions = windowWidthDp() < 900
     val barSide = if (compactActions) 8.dp else 24.dp
-    Column(Modifier.fillMaxSize().windowInsetsPadding(playerControlInsets())) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(playerControlInsets())
+            .onFocusChanged { onFocusChange(it.hasFocus) },
+    ) {
         // The lock at the end brings the bar's end and vertical padding with
         // it, as part of its touch target (LockButton).
         Row(

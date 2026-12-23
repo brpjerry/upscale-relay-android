@@ -348,7 +348,8 @@ class AuditUiDeviceTest {
     // Bugs caught: 0, False positives: 0
     @Test
     fun keysReachThePlayerRightAfterATapOnThePicture() = withClipPlaying {
-        val skip = model().ui.value.skipSeconds
+        val skip = 50
+        onModel { it.setSkipSeconds(skip) }
         for (shown in listOf(true, false)) {
             tapPictureUntil(controlsShown = shown)
             press(KeyEvent.KEYCODE_SPACE)
@@ -369,15 +370,10 @@ class AuditUiDeviceTest {
     // Bugs caught: 0, False positives: 0
     @Test
     fun tabReachesAButtonThatSpaceAndEnterPressUntilTheNextTouch() = withClipPlaying {
-        val button = hasText("Playback settings")
         val inSheet = "Player preferences apply"
         for (key in listOf(KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER)) {
             tapPictureUntil(controlsShown = true)
-            var tabs = 0
-            while (compose.onAllNodes(button and isFocused()).fetchSemanticsNodes().isEmpty()) {
-                check(tabs++ < 15) { "Tab never reached the button" }
-                press(KeyEvent.KEYCODE_TAB)
-            }
+            tabTo("Playback settings")
             press(key)
             awaitText(inSheet, substring = true)
             press(KeyEvent.KEYCODE_BACK)
@@ -394,6 +390,38 @@ class AuditUiDeviceTest {
         }
     }
 
+    /** The focus goes back to the picture when its button goes, and stays on one that remains. */
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun hidingTheControlsTakesTheKeysOnlyFromTheirOwnButtons() = withClipPlaying(
+        start = {
+            tabTo("Play original")
+            hideControlsByWaiting()
+            press(KeyEvent.KEYCODE_ENTER)
+        },
+    ) {
+        tapPictureUntil(controlsShown = true)
+        tabTo("Playback settings")
+        hideControlsByWaiting()
+        press(KeyEvent.KEYCODE_SPACE)
+        awaitModel { it.paused }
+    }
+
+    private fun hideControlsByWaiting() {
+        compose.mainClock.advanceTimeBy(15_000)
+        compose.onNodeWithContentDescription("Playback position").assertDoesNotExist()
+    }
+
+    /** A narrow window shows the player's buttons as icons, without their text. */
+    private fun tabTo(button: String) {
+        val target = (hasText(button) or hasContentDescription(button)) and isFocused()
+        var tabs = 0
+        while (compose.onAllNodes(target).fetchSemanticsNodes().isEmpty()) {
+            check(tabs++ < 25) { "Tab never reached $button" }
+            press(KeyEvent.KEYCODE_TAB)
+        }
+    }
+
     private fun press(keyCode: Int) {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(keyCode)
         compose.waitForIdle()
@@ -402,7 +430,11 @@ class AuditUiDeviceTest {
     /** At least one tap, as a finger makes it, and as many as it takes. */
     private fun tapPictureUntil(controlsShown: Boolean) {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val at = compose.onRoot().fetchSemanticsNode().boundsInWindow.center
+        val at = compose.runOnIdle {
+            val player = compose.activity.window.decorView
+            val corner = IntArray(2).also(player::getLocationOnScreen)
+            Offset(corner[0] + player.width / 2f, corner[1] + player.height / 2f)
+        }
         repeat(3) {
             val down = SystemClock.uptimeMillis()
             for ((action, after) in listOf(MotionEvent.ACTION_DOWN to 0L, MotionEvent.ACTION_UP to 40L)) {
@@ -411,8 +443,6 @@ class AuditUiDeviceTest {
                 check(automation.injectInputEvent(event, true)) { "the system took no touch" }
                 event.recycle()
             }
-            // Past the double-tap window, so the tap counts as one.
-            compose.mainClock.advanceTimeBy(1_000)
             compose.waitForIdle()
             val shown = compose.onAllNodes(hasContentDescription("Playback position"))
                 .fetchSemanticsNodes().isNotEmpty()
@@ -455,9 +485,12 @@ class AuditUiDeviceTest {
     /**
      * Plays the generated clip through the original-file fallback, so the
      * player and its controls are up without a relay server, and closes it
-     * afterwards.
+     * afterwards. [start] chooses the original on the relay's refusal.
      */
-    private fun withClipPlaying(body: () -> Unit) {
+    private fun withClipPlaying(
+        start: () -> Unit = { onModel { it.playLocalFallback() } },
+        body: () -> Unit,
+    ) {
         val file = File(context.filesDir, "audit-clip-150s.mp4")
         assumeTrue("push audit-clip-150s.mp4 into the debug app's files directory", file.isFile)
         val uri = Uri.fromFile(file).toString()
@@ -473,7 +506,7 @@ class AuditUiDeviceTest {
                 awaitModel { it.sessionState == SessionState.BROWSING && !it.busy && it.capabilities != null }
                 onModel { it.openLocalDocument(uri) }
                 awaitModel(30_000) { !it.busy && it.error != null && it.playingPath != null }
-                onModel { it.playLocalFallback() }
+                start()
                 awaitModel(30_000) {
                     it.directLocalFallback && it.playerState == MpvPlaybackState.PLAYING &&
                         it.mpvMetrics.positionSeconds > 1.0
@@ -481,7 +514,10 @@ class AuditUiDeviceTest {
                 body()
             } finally {
                 compose.mainClock.autoAdvance = true
-                onModel { it.closePlayback() }
+                onModel {
+                    it.setSkipSeconds(original.skipSeconds)
+                    it.closePlayback()
+                }
                 awaitModel(30_000) { it.playingPath == null }
                 restorePreferences()
             }
