@@ -5,6 +5,7 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
+import java.io.IOException
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -31,11 +32,20 @@ data class FakeEntry(val name: String, val directory: Boolean = false, val mtime
 class FakeRelay(
     private val library: Map<String, List<FakeEntry>> = emptyMap(),
     private val libraryDelayMillis: (path: String) -> Long = { 0 },
+    private val openDelayMillis: Long = 0,
     private val serverId: String? = null,
 ) : AutoCloseable {
     private val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     private val connections = CopyOnWriteArrayList<Socket>()
+
+    /** Counted after [openDelayMillis], just before the refusal goes out. */
     val openRequests = AtomicInteger()
+
+    /** Control connections that said hello. */
+    val hellos = AtomicInteger()
+
+    /** How many of the next ones to hang up on instead of answering. */
+    val lostHellos = AtomicInteger()
 
     /** "path|cursor|sort" for every library request, in arrival order. */
     val libraryRequests = CopyOnWriteArrayList<String>()
@@ -163,8 +173,13 @@ class FakeRelay(
 
     private fun respond(output: OutputStream, type: String) {
         val reply = when (type) {
-            "hello" -> capabilities()
+            "hello" -> {
+                hellos.incrementAndGet()
+                if (lostHellos.getAndUpdate { maxOf(0, it - 1) } > 0) throw IOException("hung up")
+                capabilities()
+            }
             "open_session" -> {
+                Thread.sleep(openDelayMillis)
                 openRequests.incrementAndGet()
                 """{"type":"error","code":"decode_error","message":"rejected by the audit test","fatal":false}"""
             }
