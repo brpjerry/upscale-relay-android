@@ -295,7 +295,8 @@ class AuditUiDeviceTest {
      * plain one brought the status and navigation bars back over the picture
      * for as long as it was open.
      */
-    // Bugs caught: 0, False positives: 1 (Android's one-time full-screen message took the Back)
+    // Bugs caught: 0, False positives: 2 (Android's one-time full-screen message
+    // took the Back; an open notification shade did)
     @Test
     fun aPlayerSheetLeavesTheSystemBarsHidden() = withClipPlaying {
         // Whether the bars show at any moment of the next second and a half:
@@ -346,7 +347,7 @@ class AuditUiDeviceTest {
      * library" first, and Space then pressed that. The touches and keys go
      * through the system here: Compose's own test input skips that step.
      */
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1 (an open notification shade took the keys)
     @Test
     fun keysReachThePlayerRightAfterATapOnThePicture() = withClipPlaying {
         val skip = 50
