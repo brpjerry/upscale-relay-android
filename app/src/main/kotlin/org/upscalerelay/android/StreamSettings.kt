@@ -1,5 +1,7 @@
 package org.upscalerelay.android
 
+import org.upscalerelay.protocol.DisplaySize
+
 /*
  * The playback settings a relay stream is opened with, and whether the stream
  * on screen still carries the ones chosen now. A setting changed while an
@@ -17,11 +19,13 @@ internal data class StreamSettings(
     val fitMode: String,
     val resizeAlgorithm: String,
     val tenBitVideo: Boolean,
+    /** The size it was made to fit; only a clearly larger player restarts it ([clearlySmaller]). */
+    val display: DisplaySize,
 )
 
 /** The settings an open made now would read. */
 internal val RelayUiState.streamSettings: StreamSettings
-    get() = StreamSettings(selectedModel, qualityTier, fitMode, resizeAlgorithm, tenBitVideo)
+    get() = StreamSettings(selectedModel, qualityTier, fitMode, resizeAlgorithm, tenBitVideo, display)
 
 /**
  * What the stream an open that read these settings carries: the model and
@@ -54,5 +58,11 @@ internal fun RelayUiState.settingsRestartNeeded(openedWith: StreamSettings?, dec
         wanted.fitMode != openedWith.fitMode ||
         wanted.resizeAlgorithm != openedWith.resizeAlgorithm ||
         wanted.model != openedWith.model ||
-        (wanted.tenBitVideo != openedWith.tenBitVideo && tenBitVideoChangesStream(decodesMain10))
+        (wanted.tenBitVideo != openedWith.tenBitVideo && tenBitVideoChangesStream(decodesMain10)) ||
+        playerOutgrew(openedWith)
+}
+
+private fun RelayUiState.playerOutgrew(openedWith: StreamSettings): Boolean {
+    val picture = session?.let { DisplaySize(it.downlinkWidth, it.downlinkHeight) } ?: return false
+    return clearlySmaller(openedWith.display, display, picture, cover = fitMode == "cover")
 }
