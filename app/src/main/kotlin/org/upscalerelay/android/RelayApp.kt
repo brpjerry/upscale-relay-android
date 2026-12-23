@@ -20,6 +20,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -129,6 +131,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -138,6 +141,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalAccessibilityManager
@@ -1555,6 +1559,18 @@ private fun PlayerScreen(
         }
     }
     val sheetOpen = trackSheetVisible || settingsSheetVisible || chapterSheetVisible || modelSheetVisible
+
+    // Space and the arrows belong to the player: the picture has the key focus
+    // (MpvSurfaceView), and gets it back after a touch and when the control
+    // that has it goes. Tab moves it to a button, which Space and Enter press.
+    var picture by remember { mutableStateOf<View?>(null) }
+    var controlsFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(picture) { picture?.requestFocus() }
+    fun hideControls() {
+        // Not from a button that stays, such as "Play original" on an error.
+        if (controlsFocused) picture?.requestFocus()
+        controlsVisible = false
+    }
     LaunchedEffect(
         controlsVisible,
         controlsLocked,
@@ -1573,7 +1589,7 @@ private fun PlayerScreen(
                     4_000, containsIcons = true, containsText = true, containsControls = true,
                 ) ?: 4_000,
             )
-            controlsVisible = false
+            hideControls()
         }
     }
     LaunchedEffect(lockedButtonVisible, controlsLocked, lockedButtonRequests, unlockPressed) {
@@ -1595,9 +1611,21 @@ private fun PlayerScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    picture?.requestFocus()
+                }
+            },
+    ) {
         AndroidView(
-            factory = { context -> MpvSurfaceView(context).apply { engine = viewModel.playerEngine } },
+            factory = { context ->
+                MpvSurfaceView(context).apply { engine = viewModel.playerEngine }.also { picture = it }
+            },
             update = { it.engine = viewModel.playerEngine },
             // The engine lives in the ViewModel: let go of the view, and with
             // it the Activity, when the player leaves.
@@ -1639,9 +1667,10 @@ private fun PlayerScreen(
                     onModels = { modelSheetVisible = true },
                     interactionSource = chromeInteractionSource,
                     onScrubbingChange = { scrubbing = it },
+                    onFocusChange = { controlsFocused = it },
                     onLock = {
                         controlsLocked = true
-                        controlsVisible = false
+                        hideControls()
                         lockedButtonVisible = true
                         gestureMessage = null
                     },
@@ -1791,7 +1820,7 @@ private fun PlayerTouchLayer(
     val context = LocalContext.current
     val activity = context.findActivity()
     val audio = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
-    val currentPosition by rememberUpdatedState(state.mpvMetrics.positionSeconds)
+    val currentPosition by rememberUpdatedState(state.userPositionSeconds())
     var size by remember { mutableStateOf(IntSize.Zero) }
     var totalDrag by remember { mutableStateOf(Offset.Zero) }
     var dragStart by remember { mutableStateOf(Offset.Zero) }
@@ -1913,13 +1942,19 @@ private fun PlayerChrome(
     onModels: () -> Unit,
     interactionSource: MutableInteractionSource,
     onScrubbingChange: (Boolean) -> Unit,
+    onFocusChange: (Boolean) -> Unit,
     onLock: () -> Unit,
 ) {
     val chapters = state.session?.chapters.orEmpty()
     val currentChapter = chapters.lastOrNull { it.startSeconds <= position }
     val compactActions = windowWidthDp() < 900
     val barSide = if (compactActions) 8.dp else 24.dp
-    Column(Modifier.fillMaxSize().windowInsetsPadding(playerControlInsets())) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .windowInsetsPadding(playerControlInsets())
+            .onFocusChanged { onFocusChange(it.hasFocus) },
+    ) {
         // The lock at the end brings the bar's end and vertical padding with
         // it, as part of its touch target (LockButton).
         Row(
@@ -2458,7 +2493,7 @@ private fun TrackSheet(viewModel: RelayViewModel, state: RelayUiState, onDismiss
 @Composable
 private fun ChapterSheet(viewModel: RelayViewModel, state: RelayUiState, onDismiss: () -> Unit) {
     val chapters = state.session?.chapters.orEmpty()
-    val position = state.seekPreviewSeconds ?: state.mpvMetrics.positionSeconds
+    val position = state.seekPreviewSeconds ?: state.userPositionSeconds()
     val currentIndex = chapters.indexOfLast { it.startSeconds <= position }
     PlayerSheet(onDismiss) {
         Column(
@@ -2706,7 +2741,6 @@ private fun ReconnectOverlay(
     // counter and nothing to cancel — Back leaves, as it does everywhere else.
     LoadingOverlay(
         label = status.reason,
-        detail = "Playback resumes where it stopped.",
         appearAfterMillis = 0,
         actions = if (canFallback) {
             { OutlinedButton(onClick = onFallback) { Text("Play original") } }

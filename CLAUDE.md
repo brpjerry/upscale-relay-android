@@ -309,7 +309,10 @@ is specific to this app.
   still being made reads it in `PlaybackControl.start`, which every path that
   publishes a relay session reaches through `startStream`. Do not suspend
   between publishing and that call, or a pause can fall in between. A seek
-  while no stream is published is dropped.
+  while no stream is published waits in `seekTargetSeconds`
+  (`PlaybackControl.seekLater`), which `restartPlayback` reads just before it
+  seeks the new stream; one that comes later still runs after publishing. Only
+  between two files is it dropped.
 - **Every start of playback asks for the audio focus first (`AudioFocus`).**
   Another app can have taken it since the last one, for good or for a moment,
   and a permanent loss ends the request: only a new one gets later
@@ -519,6 +522,15 @@ is specific to this app.
   watchdog in `handleWatchdogs` reloads the epoch at the audio position
   instead; it is bounded by a cooldown because the gap reopens for as long as
   the Surface is gone.
+- **A paused video keeps its position while the Surface is away.** mpv
+  restarts its decoder when the Surface goes and again when it comes back, and
+  each time lands on a later keyframe of the relay stream, so its `time-pos`
+  moves although nothing plays. `PausedPosition` in the engine holds the
+  position (counted from what was heard, if the pause came after the Surface
+  went) for everything that reads `mpvMetrics.positionSeconds` (seek bar,
+  skips, saved progress, reconnects) until the user plays or seeks, and
+  `restorePausedPosition` reloads there, still paused, once the Surface is
+  back. Only `observedTimePos` in the engine is mpv's own reading.
 
 ## Known issues
 

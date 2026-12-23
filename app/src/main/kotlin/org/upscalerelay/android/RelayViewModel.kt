@@ -126,6 +126,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     )
     private val disposalMutex = Mutex()
     private val loggingMutex = Mutex()
+    private val actionConnectMutex = Mutex()
     private val actionErrors = CoroutineExceptionHandler { _, error ->
         AppLog.e(TAG, "playback action failed: ${error.message}")
         mutableUi.update { it.copy(busy = false, seeking = false, reconnecting = null, error = error.message) }
@@ -1129,21 +1130,24 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      * talk to. Returns null — with the reason in `error` — when the server
      * cannot be reached.
      *
+     * One at a time: a library request and an open that waited for the same
+     * close share the connection the first of them makes.
+     *
      * Never call this from closingJob or backgroundConnectJob themselves.
      */
-    private suspend fun connectionForAction(): RelaySessionController? {
+    private suspend fun connectionForAction(): RelaySessionController? = actionConnectMutex.withLock {
         closingJob?.join()
         backgroundConnectJob?.join()
         quietConnectJob?.join()
-        controller?.takeIf { it.state.value == SessionState.BROWSING }?.let { return it }
+        controller?.takeIf { it.state.value == SessionState.BROWSING }?.let { return@withLock it }
         val host = mutableUi.value.host.trim()
         val port = mutableUi.value.port.toIntOrNull()
         if (host.isBlank() || port == null || port !in 1..65535) {
             mutableUi.update { it.copy(error = "Enter a valid host and port.") }
-            return null
+            return@withLock null
         }
         connectInternal(host, port, visible = false, resetPlayback = false)
-        return controller?.takeIf { it.state.value == SessionState.BROWSING }
+        controller?.takeIf { it.state.value == SessionState.BROWSING }
     }
 
     /**
@@ -1913,8 +1917,13 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             reportRefusedAudio()
             return
         }
+        // Play right after coming back, before the metrics loop has looked.
+        if (!paused && mutableUi.value.paused && playback.ready) restorePausedPosition(beforePlaying = true)
         runPlaybackCatching { if (paused) playback.pause() else playback.play() }
             .onFailure { error -> mutableUi.update { it.copy(error = error.message) } }
+        // A pause can correct the position (PausedPosition): a skip or a
+        // reconnect before the next metrics tick has to start from that.
+        if (paused && playback.ready) mutableUi.update { it.copy(mpvMetrics = playerEngine.snapshot()) }
         // No metrics tick runs during a reconnect to turn the notification's button.
         updateMediaSession(mutableUi.value.mpvMetrics)
     }
@@ -2122,9 +2131,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         seekJob = viewModelScope.launch(actionErrors) {
             prior?.cancelAndJoin()
             if (!playback.ready) {
-                // Reconnecting, or restarting for new settings: the seek bar
-                // goes back to where the next stream will start.
-                cancelSeekPreview()
+                // Reconnecting, or restarting for new settings.
+                playback.seekLater(seconds)
                 return@launch
             }
             if (mutableUi.value.directLocalFallback) {
@@ -2215,6 +2223,19 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Ends the open in flight, if any. Only that one: another can start while
+     * this waits. onCleared joins the caller and no longer finds the job, so
+     * its cancellation must not cut the wait short.
+     */
+    private suspend fun retireOpen() = withContext(NonCancellable) {
+        val open = openingJob
+        openingJob = null
+        settingsJob?.cancelAndJoin()
+        settingsJob = null
+        open?.cancelAndJoin()
+    }
+
     fun closePlayback() {
         AppLog.i(TAG, "close playback at %.1fs".format(mutableUi.value.mpvMetrics.positionSeconds))
         val closing = closingJob
@@ -2227,10 +2248,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // The pause ends here too, not after the teardown: by then the next
             // video may be opening, with a pause of its own.
             mutableUi.update { it.copy(endpoint = null, playingPath = null, paused = false) }
-            settingsJob?.cancelAndJoin()
-            settingsJob = null
-            openingJob?.cancelAndJoin()
-            openingJob = null
+            retireOpen()
             closing?.join()
             backgroundConnectJob?.cancelAndJoin()
             val host = mutableUi.value.host.trim()
@@ -2265,20 +2283,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 localDocumentServer = null
                 localDocumentUri = null
             }
-            mutableUi.update {
-                it.copy(
-                    busy = false,
-                    session = null,
-                    seeking = false,
-                    seekPreviewSeconds = null,
-                    seekTargetSeconds = null,
-                    localPlayback = false,
-                    directLocalFallback = false,
-                    reconnecting = null,
-                    performanceWarning = null,
-                )
-            }
-            connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
+            // An open waiting for this makes its own connection (connectionForAction).
+            val newerOpen = openingJob?.isActive == true
+            mutableUi.update { it.closed(newerOpen) }
+            if (!newerOpen) connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
         }
     }
 
@@ -2347,10 +2355,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (resumePendingPlayback("retry")) return
         if (closingJob?.isActive == true) return
         closingJob = viewModelScope.launch(actionErrors) {
-            settingsJob?.cancelAndJoin()
-            settingsJob = null
-            openingJob?.cancelAndJoin()
-            openingJob = null
+            retireOpen()
             activeOrigin = null
             streamOpenedWith = null
             reconnectExhausted = false
@@ -2371,27 +2376,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) { localDocumentServer?.close() }
             localDocumentServer = null
             localDocumentUri = null
-            mutableUi.update {
-                it.copy(
-                    busy = false,
-                    endpoint = null,
-                    session = null,
-                    playingPath = null,
-                    error = null,
-                    paused = false,
-                    seeking = false,
-                    seekPreviewSeconds = null,
-                    seekTargetSeconds = null,
-                    localPlayback = false,
-                    directLocalFallback = false,
-                    reconnecting = null,
-                    performanceWarning = null,
-                )
-            }
+            val newerOpen = openingJob?.isActive == true
+            mutableUi.update { it.copy(error = null).closed(newerOpen) }
             val host = mutableUi.value.host.trim()
             val port = mutableUi.value.port.toIntOrNull() ?: 8590
             // Back to the library, which is still in memory: connect behind it.
-            connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
+            if (!newerOpen) connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
         }
     }
 
@@ -2443,6 +2433,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         // The open in flight reconnects and tries again.
                         if (openRetryPending && failure.kind.recoverable) return@collectLatest
                         if (maybeAutoResume(failure)) return@collectLatest
+                        // An open ends its own loading state. The connection
+                        // that failed may not even have been made for it.
+                        val opening = openingJob?.isActive == true
                         if (mutableUi.value.playingPath == null && failure.kind.recoverable) {
                             // Losing the connection behind the library is not
                             // news. Re-make it if it had been up (the event
@@ -2453,10 +2446,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             if (established) {
                                 reconnectQuietly("connection lost", connectionKnownDead = true)
                             }
-                            mutableUi.update { it.copy(busy = false) }
+                            mutableUi.update { it.copy(busy = opening && it.busy) }
                             return@collectLatest
                         }
-                        mutableUi.update { it.copy(error = failureMessage(failure), busy = false) }
+                        mutableUi.update { it.copy(error = failureMessage(failure), busy = opening && it.busy) }
                     }
                 }
             }
@@ -2637,10 +2630,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Rebuilds the control connection and the active session at the given
-     * position with the current UI settings. Shared by automatic resume,
-     * file advances and settings restarts; it takes the published stream
-     * down (streamOpenedWith null) and publishes the next with the settings
-     * it read, as every path that publishes a relay session must.
+     * position with the current UI settings, or where the user sought to
+     * meanwhile. Shared by automatic resume, file advances and settings
+     * restarts; it takes the published stream down (streamOpenedWith null)
+     * and publishes the next with the settings it read, as every path that
+     * publishes a relay session must.
      */
     private suspend fun restartPlayback(
         origin: PlaybackOrigin,
@@ -2726,10 +2720,13 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         var finalEndpoint = endpoint
         val timeBase = endpoint.session.timeBase
         var startSeconds = 0.0
-        if (positionSeconds > 0.5 && timeBase != null) {
-            finalEndpoint = next.seek((positionSeconds / timeBase.value).roundToLong())
-            startSeconds = positionSeconds
+        val wantedStart = playback.nextStart(positionSeconds)
+        if (wantedStart > 0.5 && timeBase != null) {
+            finalEndpoint = next.seek((wantedStart / timeBase.value).roundToLong())
+            startSeconds = wantedStart
         }
+        // Too late for this stream's start: carried out once it is there.
+        val soughtSince = mutableUi.value.seekTargetSeconds?.takeIf { it != wantedStart }
         sessionStartedAt = Instant.now()
         subtitlePreferenceAppliedSession = null
         warningDismissed = false
@@ -2746,7 +2743,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 qualityTier = settledChoice(it.qualityTier, state.qualityTier, finalEndpoint.qualityTier),
                 seeking = false,
                 seekPreviewSeconds = null,
-                seekTargetSeconds = startAt,
+                seekTargetSeconds = soughtSince ?: startAt,
                 busy = false,
                 error = null,
                 performanceWarning = null,
@@ -2756,6 +2753,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         startStream(next, finalEndpoint)
+        soughtSince?.let { seekTo(it) }
     }
 
     /**
@@ -3199,11 +3197,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private fun reloadIfHdrStale() {
         val state = mutableUi.value
         val session = state.relaySession ?: return
-        if (!session.hdrSource || state.playingPath == null || !appInForeground) return
-        if (state.busy || state.seeking || state.reconnecting != null) return
-        if (state.playerState != MpvPlaybackState.PLAYING) return
-        if (seekJob?.isActive == true || restartJob?.isActive == true || reconnectJob?.isActive == true) return
-        if (closingJob?.isActive == true || openingJob?.isActive == true || autoAdvanceJob?.isActive == true) return
+        if (!session.hdrSource || !appInForeground || !playsUndisturbed(state)) return
         val target = displayTarget(state, session.hdrSource)
         if (!hdrPresentationStale(target, session, playerEngine.requestedOutput())) return
         val now = SystemClock.elapsedRealtime()
@@ -3217,6 +3211,28 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         )
         seekTo(position, allowCache = false)
     }
+
+    /**
+     * Puts a video that was paused while its picture was away back where it
+     * was paused, still paused ([MpvPlayerEngine.misplacedPause]), or
+     * [beforePlaying] on from there.
+     */
+    private fun restorePausedPosition(beforePlaying: Boolean = false) {
+        val position = playerEngine.misplacedPause(beforePlaying) ?: return
+        val state = mutableUi.value
+        if (!playsUndisturbed(state)) return
+        // A relay stream without a time base cannot be sought (seekTo).
+        if (!state.directLocalFallback && state.session?.timeBase == null) return
+        AppLog.i(TAG, "the picture came back elsewhere: returning to the pause at %.1fs".format(position))
+        seekTo(position, allowCache = false)
+    }
+
+    /** A video is on screen, playing or paused, and no load, seek (nor a drag towards one), restart or close is under way. */
+    private fun playsUndisturbed(state: RelayUiState): Boolean =
+        state.playingPath != null && !state.busy && !state.seeking && state.reconnecting == null &&
+            state.seekPreviewSeconds == null &&
+            state.playerState == MpvPlaybackState.PLAYING &&
+            listOf(seekJob, restartJob, reconnectJob, closingJob, openingJob, autoAdvanceJob).none { it?.isActive == true }
 
     /**
      * The display named to the server (displayTargetFor) as things stand. An
@@ -3292,7 +3308,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 .setState(
                     if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-                    (mpv.positionSeconds * 1000).roundToLong(),
+                    ((state.seekTargetSeconds ?: mpv.positionSeconds) * 1000).roundToLong(),
                     if (playing) 1f else 0f,
                 )
                 .build(),
@@ -3313,8 +3329,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         decoderDropsWindow = SystemClock.elapsedRealtime() to 0L
         metricsJob = viewModelScope.launch(actionErrors) {
             while (true) {
-                val metrics = playerEngine.snapshot()
                 val tracks = withContext(Dispatchers.IO) { playerEngine.trackSnapshot() }
+                val metrics = playerEngine.snapshot()
                 val sessionId = mutableUi.value.session?.sessionId
                 val subtitles = tracks.filter { it.type == MpvTrack.Type.SUBTITLE }
                 if (sessionId != null && sessionId != trackDiagnosticsLoggedSession && tracks.isNotEmpty()) {
@@ -3376,6 +3392,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 updateMediaSession(metrics)
                 maybeSaveProgress(metrics)
+                restorePausedPosition()
                 if (value != null) {
                     handleWatchdogs(value.stats.value, metrics)
                     // Catches a change that came while a load was under way.
@@ -3416,7 +3433,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun releaseSeekTargetIfCaughtUp(mpv: MpvMetrics) {
         val target = mutableUi.value.seekTargetSeconds ?: return
-        if (mutableUi.value.seeking || seekJob?.isActive == true) return
+        // Without a stream it waits for the next one (PlaybackControl.seekLater).
+        if (!playback.ready || mutableUi.value.seeking || seekJob?.isActive == true) return
         val caughtUp = mutableUi.value.playerState == MpvPlaybackState.PLAYING &&
             !mpv.seeking &&
             !playerEngine.isCachedSeekPending() &&
@@ -3948,6 +3966,26 @@ data class RelayUiState(
  */
 internal fun RelayUiState.userPositionSeconds(): Double =
     seekTargetSeconds ?: mpvMetrics.positionSeconds
+
+/**
+ * The state once the player is down. Taking it down lasts a second or so, and
+ * the user can open the next video meanwhile. That one ([newerOpen]) waits for
+ * the end of it with its own file and busy flag set, which stay.
+ */
+internal fun RelayUiState.closed(newerOpen: Boolean): RelayUiState = copy(
+    busy = newerOpen && busy,
+    playingPath = playingPath.takeIf { newerOpen },
+    paused = newerOpen && paused,
+    endpoint = null,
+    session = null,
+    seeking = false,
+    seekPreviewSeconds = null,
+    seekTargetSeconds = null,
+    localPlayback = false,
+    directLocalFallback = false,
+    reconnecting = null,
+    performanceWarning = null,
+)
 
 /** What the player is re-establishing its session for, shown while it does. */
 data class ReconnectStatus(val reason: String)
