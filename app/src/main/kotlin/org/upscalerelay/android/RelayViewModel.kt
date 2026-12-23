@@ -303,6 +303,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private val lifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
             appInForeground = true
+            // In case it could not start before, for example without Wi-Fi.
+            discovery.start()
             // Sleeping kills the control socket. Whatever died while we were
             // away is re-made here — playback first, then the browse
             // connection. (When the failure is detected only after wake, the
@@ -420,6 +422,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 // absence broke: Wi-Fi often re-associates seconds after the
                 // wake-triggered connect has already failed.
                 viewModelScope.launch(actionErrors) {
+                    discovery.start()
                     if (!resumePendingPlayback("network available")) {
                         reconnectQuietly("network available")
                     }
