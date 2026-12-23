@@ -78,14 +78,38 @@ class PausedPositionTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
-    fun `playing on screen or seeking hands the position back to mpv`() {
-        for (release in listOf<() -> Unit>({ position.played(4.0, hasOutput = true) }, position::reset)) {
+    fun `playing or seeking on screen, or a new stream, hands the position back to mpv`() {
+        for (release in listOf<() -> Unit>(
+            { position.played(4.0, hasOutput = true) },
+            { position.sought(40.0, paused = true, hasOutput = true) },
+            position::reset,
+        )) {
             pauseAndLeave(at = 4.0)
             position.outputBack()
             release()
             assertEquals(40.0, position.orElse(40.0), 0.0)
             assertNull(position.leftBehind(40.0))
         }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a seek from the notification while paused is the new pause`() {
+        pauseAndLeave(at = 4.0)
+        position.sought(20.0, paused = true, hasOutput = false)
+        position.outputBack()
+        assertEquals(20.0, position.orElse(24.0), 0.0)
+        assertEquals(20.0, position.leftBehind(24.0)!!, 0.0)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a pause after a seek in the background counts what was heard since the seek`() {
+        position.outputGone(4.0, 4.0)
+        position.sought(20.0, paused = false, hasOutput = false)
+        position.paused(26.0, 23.0)
+        position.outputBack()
+        assertEquals(23.0, position.orElse(26.0), 0.0)
     }
 
     // Bugs caught: 0, False positives: 0

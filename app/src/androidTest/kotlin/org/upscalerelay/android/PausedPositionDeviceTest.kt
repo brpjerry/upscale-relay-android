@@ -20,8 +20,8 @@ import org.upscalerelay.protocol.LibraryNode
 /**
  * A paused video that loses its picture (the app goes to the background) is
  * still where it was paused, while away and after coming back. Needs a relay:
- * `-e auditMediaPath <library file of 5+ minutes>`, `-e auditHost`/`-e auditPort`
- * when it is not the default, and `-e auditTier` for a quality it can make.
+ * `-e auditMediaPath <library file of 5+ minutes>`, `-e auditHost`, `-e auditPort`
+ * when it is not 8590, and `-e auditTier` for a quality it can make.
  */
 @RunWith(AndroidJUnit4::class)
 class PausedPositionDeviceTest {
@@ -37,7 +37,9 @@ class PausedPositionDeviceTest {
             "Build with -PcoinstallDebug=true before running the device tests"
         }
         val path = arguments.getString("auditMediaPath")
+        val host = arguments.getString("auditHost")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
+        assumeTrue("pass -e auditHost <relay server>", !host.isNullOrBlank())
         val original = runBlocking { preferences.snapshot() }
         try {
             launchOverKeyguard().use { scenario ->
@@ -45,9 +47,10 @@ class PausedPositionDeviceTest {
                 scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
                 await("preferences", model) { it.preferencesLoaded }
                 onMain {
-                    model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                    model.setHost(host!!)
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
+                    model.setSkipSeconds(DEFAULT_SKIP_SECONDS)
                     model.setModel("passthrough")
                     model.setQualityTier(arguments.getString("auditTier") ?: "hevc-qp18")
                     model.connect()
@@ -64,27 +67,55 @@ class PausedPositionDeviceTest {
                 SystemClock.sleep(TICK_MILLIS)
                 val pausedAt = model.ui.value.userPositionSeconds()
 
-                repeat(2) {
+                fun leave() {
                     scenario.onActivity { it.moveTaskToBack(true) }
                     awaitForeground(false)
-                    holdsAt(pausedAt, model, "away")
+                }
+                fun comeBack() {
                     context.startActivity(
                         Intent(context, MainActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
                     )
                     awaitForeground(true)
-                    holdsAt(pausedAt, model, "back")
-                    await("picture", model, 60_000) { it.settled() }
-                    assertTrue("still paused", model.ui.value.paused)
                 }
+                repeat(2) {
+                    leave()
+                    holdsAt(pausedAt, model, "away")
+                    comeBack()
+                    holdsAt(pausedAt, model, "back")
+                    // The held position covers for the picture: ask for that too.
+                    await("picture", model, 60_000) {
+                        it.settled() && it.mpvMetrics.paused && model.playerEngine.misplacedPause() == null
+                    }
+                    assertTrue("still paused", model.ui.value.paused)
+                    assertEquals("picture", pausedAt, model.ui.value.mpvMetrics.positionSeconds, 0.5)
+                }
+
+                // Play as soon as the picture is back, wherever mpv put it.
+                leave()
+                holdsAt(pausedAt, model, "away")
+                comeBack()
+                val settles = SystemClock.elapsedRealtime() + 3 * TICK_MILLIS
+                while (model.playerEngine.misplacedPause() == null && !model.ui.value.seeking &&
+                    SystemClock.elapsedRealtime() < settles
+                ) {
+                    SystemClock.sleep(5)
+                }
+                onMain { model.togglePaused() }
+                await("play at once", model, 60_000) { it.settled() && !it.mpvMetrics.paused }
+                assertEquals("plays on from the pause", pausedAt, model.ui.value.mpvMetrics.positionSeconds, 2.0)
+                onMain { model.togglePaused() }
+                await("second pause", model) { it.paused && it.mpvMetrics.paused }
+                SystemClock.sleep(TICK_MILLIS)
+                val pausedAgainAt = model.ui.value.userPositionSeconds()
 
                 onMain { model.skip(1) }
                 val skip = model.ui.value.skipSeconds
-                assertEquals("a skip starts at the pause", pausedAt + skip, model.ui.value.userPositionSeconds(), 0.5)
+                assertEquals("a skip starts at the pause", pausedAgainAt + skip, model.ui.value.userPositionSeconds(), 0.5)
                 await("skip", model, 60_000) { it.settled() }
                 onMain { model.togglePaused() }
-                await("play", model, 60_000) { it.mpvMetrics.positionSeconds > pausedAt + skip + 1.0 }
-                assertEquals("playing goes on there", pausedAt + skip, model.ui.value.mpvMetrics.positionSeconds, 5.0)
+                await("play", model, 60_000) { it.mpvMetrics.positionSeconds > pausedAgainAt + skip + 1.0 }
+                assertEquals("playing goes on there", pausedAgainAt + skip, model.ui.value.mpvMetrics.positionSeconds, 5.0)
 
                 onMain { model.closePlayback() }
                 await("close", model, 60_000) {
@@ -96,6 +127,7 @@ class PausedPositionDeviceTest {
                 preferences.setHost(original.host)
                 preferences.setPort(original.port)
                 preferences.setAutoPlayNext(original.autoPlayNext)
+                preferences.setSkipSeconds(original.skipSeconds)
                 preferences.setModel(original.model)
                 preferences.setQualityTier(original.qualityTier)
             }

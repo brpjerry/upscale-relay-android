@@ -1876,8 +1876,13 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             reportRefusedAudio()
             return
         }
+        // Play right after coming back, before the metrics loop has looked.
+        if (!paused && mutableUi.value.paused && playback.ready) restorePausedPosition()
         runPlaybackCatching { if (paused) playback.pause() else playback.play() }
             .onFailure { error -> mutableUi.update { it.copy(error = error.message) } }
+        // A pause can correct the position (PausedPosition): a skip or a
+        // reconnect before the next metrics tick has to start from that.
+        if (paused && playback.ready) mutableUi.update { it.copy(mpvMetrics = playerEngine.snapshot()) }
         // No metrics tick runs during a reconnect to turn the notification's button.
         updateMediaSession(mutableUi.value.mpvMetrics)
     }
@@ -3175,14 +3180,18 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun restorePausedPosition() {
         val position = playerEngine.misplacedPause() ?: return
-        if (!playsUndisturbed(mutableUi.value)) return
+        val state = mutableUi.value
+        if (!playsUndisturbed(state)) return
+        // A relay stream without a time base cannot be sought (seekTo).
+        if (!state.directLocalFallback && state.session?.timeBase == null) return
         AppLog.i(TAG, "the picture came back elsewhere: returning to the pause at %.1fs".format(position))
         seekTo(position, allowCache = false)
     }
 
-    /** A video is on screen, playing or paused, and no load, seek, restart or close is under way. */
+    /** A video is on screen, playing or paused, and no load, seek (nor a drag towards one), restart or close is under way. */
     private fun playsUndisturbed(state: RelayUiState): Boolean =
         state.playingPath != null && !state.busy && !state.seeking && state.reconnecting == null &&
+            state.seekPreviewSeconds == null &&
             state.playerState == MpvPlaybackState.PLAYING &&
             listOf(seekJob, restartJob, reconnectJob, closingJob, openingJob, autoAdvanceJob).none { it?.isActive == true }
 
@@ -3260,7 +3269,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 .setState(
                     if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
-                    (mpv.positionSeconds * 1000).roundToLong(),
+                    ((state.seekTargetSeconds ?: mpv.positionSeconds) * 1000).roundToLong(),
                     if (playing) 1f else 0f,
                 )
                 .build(),
@@ -3281,8 +3290,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         decoderDropsWindow = SystemClock.elapsedRealtime() to 0L
         metricsJob = viewModelScope.launch(actionErrors) {
             while (true) {
-                val metrics = playerEngine.snapshot()
                 val tracks = withContext(Dispatchers.IO) { playerEngine.trackSnapshot() }
+                val metrics = playerEngine.snapshot()
                 val sessionId = mutableUi.value.session?.sessionId
                 val subtitles = tracks.filter { it.type == MpvTrack.Type.SUBTITLE }
                 if (sessionId != null && sessionId != trackDiagnosticsLoggedSession && tracks.isNotEmpty()) {

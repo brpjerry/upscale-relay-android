@@ -48,7 +48,18 @@ internal class PausedPosition {
         held = null
     }
 
-    /** A seek or a new stream: mpv's position counts again. */
+    /**
+     * A seek within the stream: mpv's position counts again. Without an
+     * output the next one still moves it, so [targetSeconds] is where the
+     * video is paused, or plays on from.
+     */
+    fun sought(targetSeconds: Double, paused: Boolean, hasOutput: Boolean) {
+        reset()
+        if (hasOutput) return
+        if (paused) held = targetSeconds else lastRight = Moment(targetSeconds, targetSeconds)
+    }
+
+    /** A new stream: mpv's position counts again. */
     fun reset() {
         lastRight = null
         held = null
