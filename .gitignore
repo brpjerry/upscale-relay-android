@@ -9,3 +9,6 @@ keystore.properties
 player-mpv/src/main/jniLibs/arm64-v8a/*.so
 gradle/wrapper/gradle-wrapper.jar
 native/.work/
+
+# Local planning notes and TODOs
+artifacts/
