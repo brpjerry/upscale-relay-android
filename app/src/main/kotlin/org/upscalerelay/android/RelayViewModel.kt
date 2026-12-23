@@ -2228,19 +2228,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 localDocumentServer = null
                 localDocumentUri = null
             }
-            mutableUi.update {
-                it.copy(
-                    busy = false,
-                    session = null,
-                    seeking = false,
-                    seekPreviewSeconds = null,
-                    seekTargetSeconds = null,
-                    localPlayback = false,
-                    directLocalFallback = false,
-                    reconnecting = null,
-                    performanceWarning = null,
-                )
-            }
+            mutableUi.update { it.closed(newerOpen = openingJob?.isActive == true) }
             connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
         }
     }
@@ -2334,23 +2322,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             withContext(Dispatchers.IO) { localDocumentServer?.close() }
             localDocumentServer = null
             localDocumentUri = null
-            mutableUi.update {
-                it.copy(
-                    busy = false,
-                    endpoint = null,
-                    session = null,
-                    playingPath = null,
-                    error = null,
-                    paused = false,
-                    seeking = false,
-                    seekPreviewSeconds = null,
-                    seekTargetSeconds = null,
-                    localPlayback = false,
-                    directLocalFallback = false,
-                    reconnecting = null,
-                    performanceWarning = null,
-                )
-            }
+            mutableUi.update { it.copy(error = null).closed(newerOpen = openingJob?.isActive == true) }
             val host = mutableUi.value.host.trim()
             val port = mutableUi.value.port.toIntOrNull() ?: 8590
             // Back to the library, which is still in memory: connect behind it.
@@ -3898,6 +3870,26 @@ data class RelayUiState(
  */
 internal fun RelayUiState.userPositionSeconds(): Double =
     seekTargetSeconds ?: mpvMetrics.positionSeconds
+
+/**
+ * The state once the player is down. Taking it down lasts a second or so, and
+ * the user can open the next video meanwhile. That one ([newerOpen]) waits for
+ * the end of it with its own file and busy flag set, which stay.
+ */
+internal fun RelayUiState.closed(newerOpen: Boolean): RelayUiState = copy(
+    busy = newerOpen && busy,
+    playingPath = playingPath.takeIf { newerOpen },
+    paused = newerOpen && paused,
+    endpoint = null,
+    session = null,
+    seeking = false,
+    seekPreviewSeconds = null,
+    seekTargetSeconds = null,
+    localPlayback = false,
+    directLocalFallback = false,
+    reconnecting = null,
+    performanceWarning = null,
+)
 
 /** What the player is re-establishing its session for, shown while it does. */
 data class ReconnectStatus(val reason: String)

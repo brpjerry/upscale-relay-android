@@ -124,6 +124,56 @@ class AuditFixesDeviceTest {
     }
 
     /**
+     * A video opened while the last one is still closing waits for that with
+     * the loading overlay up. Closing used to take it down: a tap on the list
+     * then began a second open, and "next" closed the new video's player.
+     */
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun anOpenRightAfterClosingStaysBusyUntilTheServerAnswers() {
+        requireDebugPackage()
+        val (uri, _) = localClip()
+        val relay = FakeRelay(library = mapOf("" to listOf(FakeEntry("show.mkv"))))
+        withFakeRelay(relay) { model ->
+            openRejectedLocal(model, relay, uri)
+            onMain { model.playLocalFallback() }
+            await("direct playback", model, 30_000) {
+                it.directLocalFallback && it.playerState == MpvPlaybackState.PLAYING
+            }
+            fun awaitOpen(count: Int, whileOpening: () -> Unit) {
+                val deadline = SystemClock.elapsedRealtime() + 30_000
+                while (relay.openRequests.get() < count) {
+                    whileOpening()
+                    check(SystemClock.elapsedRealtime() < deadline) { "open $count never reached the relay" }
+                    SystemClock.sleep(5)
+                }
+            }
+
+            onMain {
+                model.closePlayback()
+                model.openLocalDocument(uri)
+            }
+            awaitOpen(2) { assertTrue("busy while the local file opens", model.ui.value.busy) }
+            await("the local file is refused", model) { !it.busy && it.error != null && it.playingPath == uri }
+
+            onMain {
+                model.closePlayback()
+                model.openFile(child(model, "show.mkv"))
+            }
+            awaitOpen(3) {
+                onMain { model.chapterStep(1) }
+                assertEquals("next must not close the video being opened", "show.mkv", model.ui.value.playingPath)
+            }
+            await("the server's file is refused", model) { !it.busy && it.error != null }
+
+            onMain { model.closePlayback() }
+            await("closing alone ends usable", model, 30_000) {
+                it.playingPath == null && !it.busy && it.sessionState == SessionState.BROWSING
+            }
+        }
+    }
+
+    /**
      * An anamorphic local file's pixel aspect reaches open_session (the
      * server then fits by display aspect). 720x576 clips at 16:15: MP4 is
      * reported by MediaExtractor, Matroska with display sizes by its Video
@@ -236,6 +286,7 @@ class AuditFixesDeviceTest {
      * switched off for the launch and back on once the open is waiting; it is
      * always switched back on. Needs the real relay (passthrough is enough).
      */
+    // Bugs caught: 0, False positives: 2 (mobile data kept the device online; the server could not make hevc-qp18)
     @Test
     fun openWhileTheLaunchConnectWaitsForTheNetworkKeepsThePlayer() {
         requireDebugPackage()
