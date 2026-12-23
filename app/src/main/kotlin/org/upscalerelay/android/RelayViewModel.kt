@@ -18,6 +18,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.net.Uri
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
@@ -132,6 +133,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private var sessionStartedAt: Instant? = null
     private var playerVersions: Map<String, String> = emptyMap()
     private val preferences = AppPreferencesStore(application)
+
+    // Outlives the ViewModel, so a change made just before leaving is still saved.
+    private val saves = SaveQueue(CoroutineScope(Dispatchers.IO), ::reportFailedSave)
     private val attachmentCacheRoot = application.cacheDir.resolve("relay-attachments").toPath()
     private var autoConnectAttempted = false
     private var subtitlePreferenceAppliedSession: String? = null
@@ -334,6 +338,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var metricsTickCount = 0L
+    private val diagnosticsFile = DiagnosticsFile(application.filesDir.resolve("phase4-latest.json")) { error ->
+        AppLog.w(TAG, "the diagnostics file is not being written: ${error.message}")
+    }
 
     init {
         playerEngine.logSink = { level, line ->
@@ -469,74 +476,26 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 } ?: serverHistoryScope(null, value.host, value.port)
                 mutableUi.update { state ->
                     val scope = if (firstLoad) launchScope else state.historyScope
-                    state.copy(
+                    state.withStored(value).copy(
                         currentDirectory = cachedLibrary?.directory ?: state.currentDirectory,
                         directoryStack = cachedLibrary?.stack ?: state.directoryStack,
                         directoryCursorStack = cachedLibrary?.stack?.map { null }
                             ?: state.directoryCursorStack,
                         libraryRoot = cachedLibrary?.let { it.stack.firstOrNull() ?: it.directory }
                             ?: state.libraryRoot,
-                        host = value.host,
-                        port = value.port.toString(),
-                        autoPlayNext = value.autoPlayNext,
-                        selectedModel = value.model,
-                        // Restored once, like fileLoggingEnabled: an older
-                        // snapshot must not turn back a switch whose reload
-                        // is under way. An import applies its value itself (importData).
-                        hdrOutput = if (firstLoad) value.hdrOutput else state.hdrOutput,
-                        // And for the cache size, which the engine and the
-                        // buffer reports read from the state.
-                        cacheMib = if (firstLoad) value.cacheMib else state.cacheMib,
-                        qualityTier = value.qualityTier,
-                        fitMode = value.fitMode,
-                        resizeAlgorithm = value.resizeAlgorithm,
-                        debandEnabled = value.debandEnabled,
-                        tenBitVideo = value.tenBitVideo,
-                        subtitlesEnabled = value.subtitlesEnabled,
-                        preferredSubtitle = value.preferredSubtitle,
-                        diagnosticsVisible = value.diagnosticsVisible,
-                        gesturesEnabled = value.gesturesEnabled,
-                        librarySort = LibrarySort.entries.firstOrNull { it.name == value.librarySort }
-                            ?: LibrarySort.NAME,
-                        displayResampleSync = value.displayResampleSync,
-                        interpolationEnabled = value.interpolationEnabled,
-                        interpolationScaler = value.interpolationScaler,
-                        backgroundPlayback = value.backgroundPlayback,
-                        // Restored once, so the logger below can start. After
-                        // that the switch owns the flag: the snapshots its own
-                        // writes produce can arrive behind older ones, and an
-                        // import applies its value itself (importData).
-                        fileLoggingEnabled = if (firstLoad) {
-                            value.fileLoggingEnabled
-                        } else {
-                            state.fileLoggingEnabled
-                        },
-                        destination = if (firstLoad) {
-                            TabletDestination.entries.firstOrNull { it.name == value.lastDestination }
-                                ?: state.destination
-                        } else {
-                            state.destination
-                        },
                         historyScope = scope,
                         recentPaths = recentPathsIn(scope),
-                        recentLocalUris = value.recentLocalUris,
-                        recentLocalRootUris = value.recentLocalRootUris,
-                        playbackProgress = value.playbackPositions,
-                        playbackHistoryLimit = value.playbackHistoryLimit,
-                        skipSeconds = value.skipSeconds,
-                        preferencesLoaded = true,
                     )
                 }
                 playbackPositions = value.playbackPositions
                 persistedLibraryPath = value.lastLibraryPath
-                syncFileLogging(value.fileLoggingEnabled)
-                playerEngine.setDeband(value.debandEnabled)
-                playerEngine.setCacheSize(mutableUi.value.cacheMib * MIB)
-                playerEngine.setVideoSyncPreferences(
-                    displayResample = value.displayResampleSync,
-                    interpolation = value.interpolationEnabled,
-                    scaler = value.interpolationScaler,
-                )
+                if (firstLoad) {
+                    applyRestoredSettings()
+                } else if (mutableUi.value.fileLoggingEnabled && !AppLog.active) {
+                    // A log that stopped on a write error starts again once
+                    // storage takes writes, which this stored change shows.
+                    syncFileLogging(true, reopening = true)
+                }
                 if (firstLoad && !autoConnectAttempted) {
                     autoConnectAttempted = true
                     // Opening the app is asking for the library: connect
@@ -632,16 +591,20 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         syncFileLogging(value)
     }
 
-    /** Starts/stops the Documents log to match the preference (idempotent). */
-    private fun syncFileLogging(enabled: Boolean) {
+    /**
+     * Starts/stops the Documents log to match the preference (idempotent).
+     * [reopening] is an attempt nobody asked for: if it fails, the next one
+     * may work, and no error screen covers the video over it.
+     */
+    private fun syncFileLogging(enabled: Boolean, reopening: Boolean = false) {
         viewModelScope.launch(Dispatchers.IO + actionErrors) {
             loggingMutex.withLock {
-                if (enabled == mutableUi.value.fileLoggingEnabled) configureFileLogging(enabled)
+                if (enabled == mutableUi.value.fileLoggingEnabled) configureFileLogging(enabled, reopening)
             }
         }
     }
 
-    private fun configureFileLogging(enabled: Boolean) {
+    private fun configureFileLogging(enabled: Boolean, reopening: Boolean) {
         if (enabled == AppLog.active) {
             mutableUi.update { it.copy(fileLoggingEnabled = enabled, logFileName = AppLog.currentFileName) }
             return
@@ -655,6 +618,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val logger = FileLogger.start(getApplication())
         AppLog.attach(logger)
         if (logger == null) {
+            if (reopening) return
             mutableUi.update {
                 it.copy(
                     fileLoggingEnabled = false,
@@ -674,6 +638,15 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         AppLog.i(TAG, "fingerprint=${Build.FINGERPRINT}")
         AppLog.i(TAG, "mpv=${playerVersions["mpv"]} ffmpeg=${playerVersions["ffmpeg"]}")
         mutableUi.update { it.copy(fileLoggingEnabled = true, logFileName = logger.displayName) }
+    }
+
+    /** Hands settings read from the store or a backup to the logger and the player. */
+    private fun applyRestoredSettings() {
+        val state = mutableUi.value
+        syncFileLogging(state.fileLoggingEnabled)
+        playerEngine.setDeband(state.debandEnabled)
+        playerEngine.setCacheSize(state.cacheMib * MIB)
+        applyVideoSyncPreferences()
     }
 
     private fun applyVideoSyncPreferences() {
@@ -762,27 +735,25 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * "Show HDR videos in HDR": an HDR video playing switches at its current
-     * position. Saved from the main thread, so quick toggles reach DataStore
-     * in the order they were made (DataStore does its own IO).
+     * position.
      */
     fun setHdrOutput(value: Boolean) {
         mutableUi.update { it.copy(hdrOutput = value) }
-        viewModelScope.launch(actionErrors) { preferences.setHdrOutput(value) }
+        persist { preferences.setHdrOutput(value) }
         reloadIfHdrStale()
     }
 
     /**
      * "Cache size": mpv's cache, which the server keeps filled (PROTOCOL.md
      * §5). No restart: mpv resizes as it plays, and the server's buffer
-     * target follows at the next buffer report. Saved from the main thread,
-     * so quick changes reach DataStore in the order they were made.
+     * target follows at the next buffer report.
      */
     fun setCacheMib(value: Int) {
         val mib = validCacheMib(value)
         if (mutableUi.value.cacheMib == mib) return
         mutableUi.update { it.copy(cacheMib = mib) }
         playerEngine.setCacheSize(mib * MIB)
-        viewModelScope.launch(actionErrors) { preferences.setCacheMib(mib) }
+        persist { preferences.setCacheMib(mib) }
     }
 
     fun setModel(value: String) {
@@ -848,7 +819,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(actionErrors) {
             mutableUi.update { it.copy(backupStatus = null) }
             runPlaybackCatching {
-                val snapshot = preferences.snapshot()
+                val snapshot = saves.inOrder { preferences.snapshot() }
                 val text = BackupCodec.encode(snapshot, appVersionName(), Instant.now())
                 withContext(Dispatchers.IO) {
                     val stream = getApplication<Application>().contentResolver
@@ -905,16 +876,15 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         String(collected.toByteArray(), Charsets.UTF_8)
                     }
                 }
-                val restored = BackupCodec.decode(text, preferences.snapshot())
-                preferences.importAll(restored)
-                restored
+                saves.inOrder {
+                    preferences.importAll(BackupCodec.decode(text, preferences.snapshot()))
+                    // As the store holds them now, which is what the next launch reads.
+                    preferences.snapshot()
+                }
             }.onSuccess { restored ->
                 AppLog.i(TAG, "imported backup (${restored.playbackPositions.size} history entries)")
                 mutableUi.update {
-                    it.copy(
-                        fileLoggingEnabled = restored.fileLoggingEnabled,
-                        hdrOutput = restored.hdrOutput,
-                        cacheMib = restored.cacheMib,
+                    it.withSettings(restored).copy(
                         backupStatus = BackupStatus(
                             "Restored all settings and ${restored.playbackPositions.size} " +
                                 "watch-history ${entryWord(restored.playbackPositions.size)}. " +
@@ -922,8 +892,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         ),
                     )
                 }
-                syncFileLogging(restored.fileLoggingEnabled)
-                playerEngine.setCacheSize(restored.cacheMib * MIB)
+                applyRestoredSettings()
             }.onFailure { error ->
                 AppLog.e(TAG, "backup import failed: ${error.message}")
                 mutableUi.update {
@@ -3567,7 +3536,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 put("subtitle_track_count", state.tracks.count { it.type == MpvTrack.Type.SUBTITLE })
                 put("external_track_count", state.tracks.count { it.external })
             }
-            File(getApplication<Application>().filesDir, "phase4-latest.json").writeText(report.toString())
+            diagnosticsFile.write(report.toString())
         }
 
     private suspend fun stopPlayerForDisposal(preserveTrackChoices: Boolean = false) {
@@ -3672,6 +3641,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         PlaybackBridge.controls = null
         ProcessLifecycleOwner.get().lifecycle.removeObserver(lifecycleObserver)
         discovery.stop()
+        saves.close()
         connectivityCallback?.let { callback ->
             val connectivity =
                 getApplication<Application>().getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -3744,8 +3714,23 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             downlinkDepthFor(state.tenBitVideo, decodesHevcMain10(state.display))
     }
 
-    private fun persist(block: suspend () -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) { block() }
+    /** Every save goes through here: in order, and never fatal (SaveQueue). */
+    private fun persist(block: suspend () -> Unit) = saves.save(block)
+
+    /**
+     * Storage that takes no writes costs the user their changes, not their
+     * video: a note that goes away by itself, never the error screen.
+     */
+    private fun reportFailedSave(error: Throwable, first: Boolean) {
+        if (!first) return
+        AppLog.e(TAG, "settings and progress are not being saved: ${error.message}")
+        viewModelScope.launch {
+            Toast.makeText(
+                getApplication(),
+                "Settings and progress could not be saved. Check the free storage.",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
     }
 }
 

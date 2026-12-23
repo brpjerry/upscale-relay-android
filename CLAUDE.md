@@ -314,6 +314,13 @@ tag with a suffix (`v1.3.0-rc.1`) is published as a prerelease.
   `session` and `sessionDescription` until the next file publishes, and
   progress saves and the end-of-file mark skip it: `activeOrigin` is the
   next file by then, while mpv still reports the old one.
+- **Settings are saved through `persist` and read back once.** `SaveQueue` runs
+  every save in the order it was asked for and turns a failed one into a log
+  line and one toast; a save launched on its own can land out of order, and
+  one that throws ends the app. After launch the UI state owns the settings:
+  a DataStore snapshot is only the echo of an earlier save, so `withStored`
+  takes history, recents and progress from it and leaves the rest alone. A
+  new setting goes in `withSettings`, which launch and a backup import apply.
 - **The picture always runs full size under a display cutout.** Never shrink
   the player, pad the picture, or reduce the size negotiated with the server
   for one: on the tablet that costs 28 rows, and the owner rejected it
