@@ -310,6 +310,12 @@ is specific to this app.
   publishes a relay session reaches through `startStream`. Do not suspend
   between publishing and that call, or a pause can fall in between. A seek
   while no stream is published is dropped.
+- **Every start of playback asks for the audio focus first (`AudioFocus`).**
+  Another app can have taken it since the last one, for good or for a moment,
+  and a permanent loss ends the request: only a new one gets later
+  interruptions reported. A refusal leaves the video paused. The focus coming
+  back plays on only what the interruption had paused, and only where the app
+  may play by itself.
 - **Settings are saved through `persist` and read back once.** `SaveQueue` runs
   every save in the order it was asked for and turns a failed one into a log
   line and one toast; a save launched on its own can land out of order, and

@@ -298,7 +298,16 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     // Phase 5.5: system media integration.
     private var mediaSession: MediaSession? = null
     private var focusRequest: AudioFocusRequest? = null
-    private var resumeOnFocusGain = false
+    private val audioFocus = AudioFocus(
+        request = ::requestAudioFocus,
+        abandon = ::abandonAudioFocus,
+        playing = { !mutableUi.value.paused },
+        mayResume = { appInForeground || mutableUi.value.backgroundPlayback },
+        setPaused = { paused -> if (paused) pauseForSystem() else resumeForSystem() },
+    )
+
+    /** Headphones unplugged or a headset gone: the sound would go on from the speakers. */
+    private var noisyReceiver: BroadcastReceiver? = null
     private var publishedMetadataKey: String? = null
     private val lifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
@@ -1859,12 +1868,16 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun setPaused(paused: Boolean) {
         // The latest wish stands: getting the audio focus back must not undo it.
-        resumeOnFocusGain = false
+        audioFocus.keepAsIs()
+        // A stream that began paused did not take the audio focus, and another
+        // app may have taken it since. A stream still being made takes it when
+        // it starts (startSystemMediaIntegration).
+        if (!paused && mediaSession != null && playback.ready && !audioFocus.take()) {
+            reportRefusedAudio()
+            return
+        }
         runPlaybackCatching { if (paused) playback.pause() else playback.play() }
             .onFailure { error -> mutableUi.update { it.copy(error = error.message) } }
-        // A stream that began paused did not take the audio focus. One still
-        // being made takes it when it starts (startSystemMediaIntegration).
-        if (!paused && mediaSession != null && playback.ready) requestAudioFocus()
         // No metrics tick runs during a reconnect to turn the notification's button.
         updateMediaSession(mutableUi.value.mpvMetrics)
     }
@@ -2968,14 +2981,22 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         )
         // A paused stream makes no sound, and taking the focus would stop
         // whatever else is playing. Resuming takes it (setPaused).
-        if (!mutableUi.value.paused) requestAudioFocus()
+        if (!mutableUi.value.paused && !audioFocus.take()) {
+            reportRefusedAudio()
+            pauseForSystem()
+        }
+        registerNoisyReceiver()
         runPlaybackCatching { PlaybackService.start(getApplication()) }
     }
 
     private fun stopSystemMediaIntegration() {
         PlaybackBridge.snapshot.value = PlaybackBridge.Snapshot()
         runPlaybackCatching { PlaybackService.stop(getApplication()) }
-        abandonAudioFocus()
+        audioFocus.release()
+        noisyReceiver?.let { receiver ->
+            runPlaybackCatching { getApplication<Application>().unregisterReceiver(receiver) }
+        }
+        noisyReceiver = null
         mediaSession?.let { session ->
             session.isActive = false
             session.release()
@@ -2985,42 +3006,20 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         publishedMetadataKey = null
     }
 
-    private fun requestAudioFocus() {
-        if (focusRequest != null) return
+    private fun requestAudioFocus(): Boolean {
         val audio = getApplication<Application>().getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+        val request = focusRequest ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
                     .build(),
             )
-            .setOnAudioFocusChangeListener { change ->
-                when (change) {
-                    AudioManager.AUDIOFOCUS_LOSS -> {
-                        resumeOnFocusGain = false
-                        pauseForSystem()
-                    }
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
-                    -> {
-                        if (!mutableUi.value.paused) {
-                            pauseForSystem()
-                            resumeOnFocusGain = true
-                        }
-                    }
-                    AudioManager.AUDIOFOCUS_GAIN -> {
-                        if (resumeOnFocusGain) {
-                            resumeOnFocusGain = false
-                            resumeForSystem()
-                        }
-                    }
-                }
-            }
+            .setOnAudioFocusChangeListener(audioFocus::changed)
             .build()
-        if (audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-            focusRequest = request
-        }
+        val granted = audio.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        if (granted) focusRequest = request
+        return granted
     }
 
     private fun abandonAudioFocus() {
@@ -3030,7 +3029,34 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             audio.abandonAudioFocusRequest(request)
         }
         focusRequest = null
-        resumeOnFocusGain = false
+    }
+
+    /** During a call, for example. The video stays paused; pressing play tries again. */
+    private fun reportRefusedAudio() {
+        AppLog.i(TAG, "the system refused the audio focus: staying paused")
+        Toast.makeText(
+            getApplication(),
+            "Another app is using the sound. Press play again when it is done.",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    private fun registerNoisyReceiver() {
+        if (noisyReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                AppLog.i(TAG, "the headphones are gone: pausing")
+                pauseForSystem()
+            }
+        }
+        runPlaybackCatching {
+            ContextCompat.registerReceiver(
+                getApplication(),
+                receiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED,
+            )
+        }.onSuccess { noisyReceiver = receiver }
     }
 
     private fun pauseForSystem() {
