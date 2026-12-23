@@ -3715,7 +3715,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         playerEngine.cachedSeekCompletedListener = null
         stopSystemMediaIntegration()
-        PlaybackBridge.controls = null
+        // The app may have been opened again before this one was cleared, and
+        // the notification and Picture-in-Picture buttons then belong to that.
+        if (PlaybackBridge.controls === bridgeControls) PlaybackBridge.controls = null
         ProcessLifecycleOwner.get().lifecycle.removeObserver(lifecycleObserver)
         discovery.stop()
         saves.close()
