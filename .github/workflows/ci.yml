@@ -15,10 +15,24 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-          # Plugins, libraries and the Gradle distribution; the key follows the
-          # build files and the version catalog. release.yml stays uncached, so
-          # a release never depends on what another run left behind.
-          cache: gradle
+      # The Gradle distribution. Gradle checks its checksum only when it
+      # installs one, so any change to the wrapper's settings installs it anew.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/wrapper
+          key: gradle-wrapper-${{ runner.os }}-${{ hashFiles('**/gradle-wrapper.properties') }}
+      # Plugins and libraries. Any change to a build file, a version number
+      # included, makes a new key; the run then starts from the newest older
+      # cache and downloads only what is missing. (The cache option of
+      # setup-java takes an exact match or nothing.) Gradle deletes what no
+      # build has used for a month, so old versions don't pile up. release.yml
+      # stays uncached, so a release never depends on what another run left
+      # behind.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches
+          key: gradle-libraries-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/gradle.properties', '**/gradle-wrapper.properties', 'gradle/*.versions.toml') }}
+          restore-keys: gradle-libraries-${{ runner.os }}-
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
       - name: Bootstrap pinned Gradle wrapper
         run: bash bootstrap-wrapper.sh
