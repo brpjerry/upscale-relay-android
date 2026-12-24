@@ -1216,11 +1216,6 @@ private fun SettingsDestination(viewModel: RelayViewModel, state: RelayUiState) 
                     SettingToggle("Touch gestures", state.gesturesEnabled, viewModel::setGesturesEnabled)
                     SettingToggle("Diagnostic overlay", state.diagnosticsVisible, viewModel::setDiagnosticsVisible)
                     SettingToggle(
-                        "Continue playback in the background",
-                        state.backgroundPlayback,
-                        viewModel::setBackgroundPlayback,
-                    )
-                    SettingToggle(
                         "Save diagnostic log to Documents",
                         state.fileLoggingEnabled,
                         viewModel::setFileLoggingEnabled,

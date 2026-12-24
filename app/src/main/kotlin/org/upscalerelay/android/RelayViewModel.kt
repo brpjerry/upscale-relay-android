@@ -53,6 +53,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.upscalerelay.client.ConnectedLibrary
 import org.upscalerelay.client.FailureDetail
 import org.upscalerelay.client.FailureKind
 import org.upscalerelay.client.MediaStalledException
@@ -199,7 +200,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     // collector must not put that first failure on screen.
     private var openRetryPending = false
     private val libraryCacheFile = application.filesDir.resolve("library-cache.json")
-    private var appInForeground = true
+    private val inForeground = MutableStateFlow(true)
+    private val appInForeground: Boolean get() = inForeground.value
 
     // A recoverable failure that has not been shown to the user: recovery is
     // either running or waiting for the app to come back to the foreground.
@@ -311,7 +313,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         request = ::requestAudioFocus,
         abandon = ::abandonAudioFocus,
         playing = { !mutableUi.value.paused },
-        mayResume = { appInForeground || mutableUi.value.backgroundPlayback },
+        mayResume = { appInForeground },
         setPaused = { paused -> if (paused) pauseForSystem() else resumeForSystem() },
     )
 
@@ -320,7 +322,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private var publishedMetadataKey: String? = null
     private val lifecycleObserver = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {
-            appInForeground = true
+            inForeground.value = true
+            // The media controls work again.
+            updateMediaSession(mutableUi.value.mpvMetrics)
             // In case it could not start before, for example without Wi-Fi.
             discovery.start()
             restartIfPlayerGrew()
@@ -338,27 +342,25 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onStop(owner: LifecycleOwner) {
-            appInForeground = false
-            // Explicit policy: with background playback off, leaving the app
-            // pauses; with it on, the foreground service keeps audio running
-            // while the detached Surface parks video in the null vo.
+            inForeground.value = false
+            // Nothing plays out of sight: leaving the app or turning the
+            // screen off pauses (Picture-in-Picture is in sight).
             // That goes for a video still opening or reconnecting too, and for
             // one another app's sound has paused: none may start playing
             // behind another app. A local file waits for the connection
             // before it has a playingPath.
-            val state = mutableUi.value
-            if (!state.backgroundPlayback && (state.playingPath != null || openingJob?.isActive == true)) {
+            if (mutableUi.value.playingPath != null || openingJob?.isActive == true) {
                 setPaused(true)
             }
         }
     }
     private val bridgeControls = object : PlaybackBridge.Controls {
         override fun togglePlayPause() {
-            viewModelScope.launch(actionErrors) { togglePaused() }
+            viewModelScope.launch(actionErrors) { inSight { togglePaused() } }
         }
 
         override fun playbackSeekBy(seconds: Double) {
-            viewModelScope.launch(actionErrors) { runPlaybackCatching { seekRelative(seconds) } }
+            viewModelScope.launch(actionErrors) { inSight { runPlaybackCatching { seekRelative(seconds) } } }
         }
 
         override fun stopPlayback() {
@@ -608,11 +610,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         mutableUi.value = mutableUi.value.copy(interpolationScaler = value)
         applyVideoSyncPreferences()
         persist { preferences.setInterpolationScaler(value) }
-    }
-
-    fun setBackgroundPlayback(value: Boolean) {
-        mutableUi.value = mutableUi.value.copy(backgroundPlayback = value)
-        persist { preferences.setBackgroundPlayback(value) }
     }
 
     fun setFileLoggingEnabled(value: Boolean) {
@@ -2600,9 +2597,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             var lastError = failure.summary
             var tries = 0
             while (true) {
-                val networkBefore = networkEpoch.value
+                var networkBefore = networkEpoch.value
                 try {
-                    restartPlayback(origin, position)
+                    restartPlayback(origin, position) { networkBefore = networkEpoch.value }
                     resumeCount += 1
                     AppLog.i(TAG, "playback reconnected")
                     pendingFailure = null
@@ -2726,25 +2723,23 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      * meanwhile. Shared by automatic resume, file advances and settings
      * restarts; it takes the published stream down (streamOpenedWith null)
      * and publishes the next with the settings it read, as every path that
-     * publishes a relay session must.
+     * publishes a relay session must. Out of sight it only takes the old one
+     * down; the next one waits for the app to come back. [onConnecting] is
+     * called when that wait and the one for a network are over.
      */
     private suspend fun restartPlayback(
         origin: PlaybackOrigin,
         positionSeconds: Double,
         preserveTrackChoices: Boolean = true,
+        onConnecting: () -> Unit = {},
     ) {
         cleanupFailure?.let { throw it }
         streamOpenedWith = null
-        awaitNetwork()
         stopPlayerForDisposal(preserveTrackChoices)
         withContext(Dispatchers.IO) { disposeController() }
-        val state = mutableUi.value
+        val (next, connected, state) = connectInSight(onConnecting)
         val host = state.host.trim()
         val port = state.port.toIntOrNull() ?: 8590
-        val next = newController(host, port)
-        controller = next
-        collectController(next)
-        val connected = next.connect(state.display)
         val model = state.selectedModel.takeIf { selected ->
             connected.capabilities.models.any { it.name == selected }
         } ?: connected.capabilities.phaseOneModel
@@ -2760,7 +2755,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         adoptHistoryScope("$host:$port", serverHistoryScope(connected.capabilities.serverId, host, port))
-        confirmPriorRelease(next)
         val endpoint = when (origin) {
             is PlaybackOrigin.ServerFile -> next.preparePlayback(
                 path = origin.path,
@@ -2846,6 +2840,35 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }
         startStream(next, finalEndpoint)
         soughtSince?.let { seekTo(it) }
+    }
+
+    /**
+     * Connects for the session about to be opened, with the settings of that
+     * moment, once the app is in sight. Out of sight a new stream would only
+     * wait for a Surface until the player's connect window ends, fail, and
+     * ask for the next. If the app is left meanwhile, the connection is closed
+     * and made again later: it may not live as long as the user is away.
+     */
+    private suspend fun connectInSight(
+        onConnecting: () -> Unit,
+    ): Triple<RelaySessionController, ConnectedLibrary, RelayUiState> {
+        while (true) {
+            if (!appInForeground) {
+                AppLog.i(TAG, "the next stream waits for the app to come back")
+                inForeground.first { it }
+            }
+            awaitNetwork()
+            if (!appInForeground) continue
+            onConnecting()
+            val state = mutableUi.value
+            val next = newController(state.host.trim(), state.port.toIntOrNull() ?: 8590)
+            controller = next
+            collectController(next)
+            val connected = next.connect(state.display)
+            confirmPriorRelease(next)
+            if (appInForeground) return Triple(next, connected, state)
+            withContext(Dispatchers.IO) { disposeController() }
+        }
     }
 
     /**
@@ -3090,17 +3113,15 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
                     override fun onPause() = pauseForSystem()
 
-                    override fun onSeekTo(pos: Long) {
-                        seekTo(pos / 1000.0)
-                    }
+                    override fun onSeekTo(pos: Long) = inSight { seekTo(pos / 1000.0) }
 
-                    override fun onFastForward() = skip(1)
+                    override fun onFastForward() = inSight { skip(1) }
 
-                    override fun onRewind() = skip(-1)
+                    override fun onRewind() = inSight { skip(-1) }
 
-                    override fun onSkipToNext() = chapterStep(1)
+                    override fun onSkipToNext() = inSight { chapterStep(1) }
 
-                    override fun onSkipToPrevious() = chapterStep(-1)
+                    override fun onSkipToPrevious() = inSight { chapterStep(-1) }
 
                     override fun onStop() = closePlayback()
                 })
@@ -3115,6 +3136,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             active = true,
             title = mutableUi.value.playingPath?.substringAfterLast('/') ?: "",
             playing = !mutableUi.value.paused,
+            inSight = appInForeground,
         )
         registerNoisyReceiver()
         runPlaybackCatching { PlaybackService.start(getApplication()) }
@@ -3206,8 +3228,16 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (mutableUi.value.playingPath != null) setPaused(true)
     }
 
-    private fun resumeForSystem() {
+    private fun resumeForSystem() = inSight {
         if (mutableUi.value.playingPath != null) setPaused(false)
+    }
+
+    /**
+     * For what a headset or the notification asks for. Without a picture
+     * nothing may play, and a seek would load a stream that has to wait for one.
+     */
+    private inline fun inSight(action: () -> Unit) {
+        if (appInForeground) action() else AppLog.i(TAG, "the app is not in sight: ignoring a media control")
     }
 
     /**
@@ -3394,10 +3424,16 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         session.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(
-                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
-                        PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO or
-                        PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND or
-                        PlaybackState.ACTION_STOP or chapterActions,
+                    // Out of sight only a tap on the notification goes on,
+                    // which opens the app.
+                    if (!appInForeground) {
+                        PlaybackState.ACTION_STOP
+                    } else {
+                        PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                            PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SEEK_TO or
+                            PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND or
+                            PlaybackState.ACTION_STOP or chapterActions
+                    },
                 )
                 .setState(
                     if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED,
@@ -3407,7 +3443,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 .build(),
         )
         PlaybackBridge.snapshot.value =
-            PlaybackBridge.Snapshot(active = true, title = title, playing = playing)
+            PlaybackBridge.Snapshot(active = true, title = title, playing = playing, inSight = appInForeground)
     }
 
     private fun startMetrics(value: RelaySessionController?) {
@@ -3595,6 +3631,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         // forever. mpv applies the delay and reports the residual error, which
         // stays microscopic whether or not one is set.
         //
+        // Leaving the app takes the Surface a moment before the pause comes.
+        // The picture then runs ahead, and a reload would wait for a Surface.
+        //
         // Session warm-up (empty cache before the first rendered frame, cold
         // pipeline right after a restart) is excluded, here and by the
         // rebuffer warning below.
@@ -3604,7 +3643,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             steadyState && !state.paused && !state.directLocalFallback &&
             state.reconnecting == null && reconnectJob?.isActive != true && !resuming &&
             restartJob?.isActive != true && seekJob?.isActive != true &&
-            !mpv.seeking && !playerEngine.isCachedSeekPending() &&
+            !mpv.seeking && !playerEngine.isCachedSeekPending() && playerEngine.hasSurface() &&
             mpv.audioPtsSeconds > 0.0 && mpv.positionSeconds > 0.0 &&
             now - lastDriftResyncAt > DRIFT_RESYNC_COOLDOWN_MILLIS
         ) {
@@ -4045,7 +4084,6 @@ data class RelayUiState(
     val displayResampleSync: Boolean = false,
     val interpolationEnabled: Boolean = false,
     val interpolationScaler: String = "oversample",
-    val backgroundPlayback: Boolean = true,
     val fileLoggingEnabled: Boolean = false,
     val logFileName: String? = null,
 )

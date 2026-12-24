@@ -44,7 +44,6 @@ internal fun RelayUiState.withSettings(value: AppPreferences): RelayUiState = co
     displayResampleSync = value.displayResampleSync,
     interpolationEnabled = value.interpolationEnabled,
     interpolationScaler = value.interpolationScaler,
-    backgroundPlayback = value.backgroundPlayback,
     fileLoggingEnabled = value.fileLoggingEnabled,
     playbackHistoryLimit = value.playbackHistoryLimit,
     skipSeconds = value.skipSeconds,

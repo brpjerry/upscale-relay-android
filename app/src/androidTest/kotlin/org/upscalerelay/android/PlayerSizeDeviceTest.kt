@@ -54,7 +54,9 @@ class PlayerSizeDeviceTest {
     }
 
     /** As after split screen. The new stream needs a Surface, so it waits until the player is on screen. */
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 2
+    // (Both on a busy emulator: it wanted a second of playback within four seconds, and it made the
+    // player larger before leaving, so that the reload could begin before the app was out of sight.)
     @Test
     fun aStreamMadeForASmallerPlayerIsMadeAnewOnceInSight() = withPlayer { scenario, model, full ->
         val display = model.ui.value.display
@@ -65,14 +67,15 @@ class PlayerSizeDeviceTest {
         val small = playing(model, after = full)
         assertTrue("${small.size()} is smaller than ${full.size()}", small.downlinkWidth < full.downlinkWidth)
 
-        onMain { model.updateDisplaySize(display.width, display.height) }
         scenario.onActivity { it.moveTaskToBack(true) }
-        keepsPlaying(small, model, "growing out of sight")
+        await("the pause by leaving", model) { it.paused && it.mpvMetrics.paused }
+        onMain { model.updateDisplaySize(display.width, display.height) }
+        keepsPlaying(small, model, "growing out of sight", inSight = false)
         comeBack()
         assertEquals(full.size(), playing(model, after = small).size())
     }
 
-    /** Runs [body] with a server video playing in full screen, sound going on in the background. */
+    /** Runs [body] with a server video playing in full screen. */
     private fun withPlayer(body: (ActivityScenario<MainActivity>, RelayViewModel, SessionInfo) -> Unit) {
         check(context.packageName.endsWith(".debug")) {
             "Build with -PcoinstallDebug=true before running the device tests"
@@ -92,7 +95,6 @@ class PlayerSizeDeviceTest {
                     model.setHost(host!!)
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
-                    model.setBackgroundPlayback(true)
                     model.setResizeAlgorithm("")
                     model.setModel("passthrough")
                     model.setQualityTier(arguments.getString("auditTier") ?: "hevc-qp18")
@@ -112,7 +114,6 @@ class PlayerSizeDeviceTest {
                 preferences.setHost(original.host)
                 preferences.setPort(original.port)
                 preferences.setAutoPlayNext(original.autoPlayNext)
-                preferences.setBackgroundPlayback(original.backgroundPlayback)
                 preferences.setResizeAlgorithm(original.resizeAlgorithm)
                 preferences.setModel(original.model)
                 preferences.setQualityTier(original.qualityTier)
@@ -125,8 +126,12 @@ class PlayerSizeDeviceTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
     )
 
-    /** [session] goes on undisturbed for longer than the player waits before it restarts a stream. */
-    private fun keepsPlaying(session: SessionInfo, model: RelayViewModel, label: String) {
+    /**
+     * [session] goes on undisturbed for longer than the player waits before it restarts a stream: playing, or
+     * paused while the app is out of sight.
+     */
+    private fun keepsPlaying(session: SessionInfo, model: RelayViewModel, label: String, inSight: Boolean = true) {
+        val from = model.ui.value.mpvMetrics.positionSeconds
         val end = SystemClock.elapsedRealtime() + SETTLE_MILLIS
         while (SystemClock.elapsedRealtime() < end) {
             val state = model.ui.value
@@ -134,6 +139,14 @@ class PlayerSizeDeviceTest {
             assertNull("$label restarts nothing", state.reconnecting)
             assertNull(label, state.error)
             SystemClock.sleep(20)
+        }
+        assertEquals("$label: paused", !inSight, model.ui.value.paused)
+        if (inSight) {
+            // A slow device may need longer than the time above.
+            await("$label: the picture advances", model) { it.mpvMetrics.positionSeconds > from + 1 }
+            assertEquals("$label reloads nothing", session, model.ui.value.session)
+        } else {
+            assertEquals("$label: holds its position", from, model.ui.value.mpvMetrics.positionSeconds, 0.6)
         }
     }
 

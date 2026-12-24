@@ -1,6 +1,7 @@
 package org.upscalerelay.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -40,7 +41,6 @@ class BackupCodecTest {
         displayResampleSync = true,
         interpolationEnabled = true,
         interpolationScaler = "mitchell",
-        backgroundPlayback = false,
         fileLoggingEnabled = true,
         librarySort = "DATE",
         lastDestination = "LOCAL",
@@ -208,7 +208,7 @@ class BackupCodecTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
-    fun `legacy passthrough4k key in older backups is ignored and not re-exported`() {
+    fun `retired keys in older backups are ignored and not re-exported`() {
         val legacy = """
             {
               "format": "${BackupCodec.FORMAT}",
@@ -217,13 +217,16 @@ class BackupCodecTest {
                 "model": "SD_Anime_Defringe_Grain",
                 "passthrough4k": true,
                 "qualityTier": "hevc-qp10"
-              }
+              },
+              "player": { "backgroundPlayback": true, "autoPlayNext": false }
             }
         """.trimIndent()
         val decoded = BackupCodec.decode(legacy, AppPreferences())
+        assertFalse(decoded.autoPlayNext)
         assertEquals("SD_Anime_Defringe_Grain", decoded.model)
         assertEquals("hevc-qp10", decoded.qualityTier)
         val reencoded = BackupCodec.encode(decoded, "0.26.0", Instant.EPOCH)
         assertTrue(!reencoded.contains("passthrough4k"))
+        assertTrue(!reencoded.contains("backgroundPlayback"))
     }
 }

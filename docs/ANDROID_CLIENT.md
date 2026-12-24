@@ -3,9 +3,9 @@
 Status: **Phase 5.5 implemented and device-verified except its phone/
 small-screen layouts (deferred until a phone is attached) and the S Pen/DeX
 interactive smoke: media notification and lock-screen controls, screen-off
-background playback, Picture-in-Picture, typed mpv preferences, keyboard
-input, and the UI consistency pass all passed on the target tablet, on top
-of Phase 5's discovery/recovery gates (see
+background playback (removed in December 2026), Picture-in-Picture, typed mpv
+preferences, keyboard input, and the UI consistency pass all passed on the
+target tablet, on top of Phase 5's discovery/recovery gates (see
 [ANDROID_DEVICE_NOTES.md](ANDROID_DEVICE_NOTES.md#phase-55-device-results--2026-07-17)).
 Pairing with a server that asks for it was added in December 2026. Phase 2
 bitmap-subtitle validation remains open because the current library has no
@@ -844,17 +844,19 @@ still need hands on the device.
   verified end to end (pause froze both mpv and the relay session; resume
   continued exactly where it stopped). Audio focus is requested with
   media/movie attributes; transient loss pauses and regains resume.
-- **Background playback policy (explicit).** With "Continue playback in the
-  background" on (default), leaving the app or turning the screen off keeps
-  the relay session and audio running: the service holds a partial WakeLock
-  and a WifiLock (without them, Samsung's standby Wi-Fi power-save killed the
-  relay sockets within ~30 s of screen-off), and the detached Surface parks
-  video in mpv's null vo. Verified: 30 s of screen-off with live telemetry,
-  1× position advance, and the server session still playing. On return the
-  video output re-attaches and the video track catches back up to the audio
-  clock (measured ~20 s of fast-forward catch-up after a 30 s park, then
-  A/V error back to microseconds with zero decoder drops). With the setting
-  off, backgrounding pauses playback instead.
+- **No background playback.** Leaving the app or turning the screen off pauses,
+  and nothing out of sight starts or loads a video: not a headset, the
+  notification (which then offers no play button; a tap opens the app) or the
+  drift watchdog. A stream that fails is taken down at once, and the next one
+  is opened when the app is back: without a Surface it would only wait out the
+  player's connect window. Resuming the control connection of a session that
+  still exists goes on out of sight. The
+  service keeps the process, and for ten minutes a partial WakeLock and a
+  WifiLock, so that coming back to a paused video is quick (without them,
+  Samsung's standby Wi-Fi power-save killed the relay sockets within ~30 s of
+  screen-off). Up to 1.4.0 a setting, on by default, let the sound go on. It was
+  removed in December 2026: every reload stopped the sound until the app was
+  opened again.
 - **Picture-in-Picture.** The player auto-enters PiP on Home while video is
   active (aspect ratio from the negotiated downlink size, play/pause
   RemoteAction, chrome-free layout), keeps playing at exactly 1×, and

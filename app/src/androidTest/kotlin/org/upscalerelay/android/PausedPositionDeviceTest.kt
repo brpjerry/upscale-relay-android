@@ -1,6 +1,8 @@
 package org.upscalerelay.android
 
 import android.content.Intent
+import android.media.session.MediaController
+import android.media.session.PlaybackState
 import android.os.SystemClock
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
@@ -19,7 +21,8 @@ import org.upscalerelay.protocol.LibraryNode
 
 /**
  * A paused video that loses its picture (the app goes to the background) is
- * still where it was paused, while away and after coming back. Needs a relay:
+ * still where it was paused, while away and after coming back, and leaving the
+ * app pauses a playing one. Needs a relay:
  * `-e auditMediaPath <library file of 5+ minutes>`, `-e auditHost`, `-e auditPort`
  * when it is not 8590, and `-e auditTier` for a quality it can make.
  */
@@ -125,6 +128,25 @@ class PausedPositionDeviceTest {
                 onMain { model.togglePaused() }
                 await("play", model, 60_000) { it.mpvMetrics.positionSeconds > pausedAgainAt + skip + 1.0 }
                 assertEquals("playing goes on there", pausedAgainAt + skip, model.ui.value.mpvMetrics.positionSeconds, 5.0)
+
+                // Nothing plays out of sight, whatever a headset asks for.
+                val session = model.ui.value.session
+                val media = MediaController(context, PlaybackBridge.sessionToken!!)
+                leave()
+                await("the pause by leaving", model) { it.paused && it.mpvMetrics.paused }
+                val leftAt = model.ui.value.userPositionSeconds()
+                await("the media controls", model) { media.playbackState?.state == PlaybackState.STATE_PAUSED }
+                assertEquals("no play button", 0L, media.playbackState!!.actions and PlaybackState.ACTION_PLAY)
+                media.transportControls.play()
+                media.transportControls.rewind()
+                holdsAt(leftAt, model, "away after playing")
+                assertTrue("paused by leaving", model.ui.value.paused)
+                assertEquals("nothing reloads out of sight", session, model.ui.value.session)
+                comeBack()
+                holdsAt(leftAt, model, "back after playing")
+                await("play again", model) { media.playbackState!!.actions and PlaybackState.ACTION_PLAY != 0L }
+                media.transportControls.play()
+                await("playing again", model, 60_000) { it.settled() && !it.mpvMetrics.paused }
 
                 onMain { model.closePlayback() }
                 await("close", model, 60_000) {

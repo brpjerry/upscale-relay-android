@@ -222,6 +222,9 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         if (attachedSurface != null) mainHandler.post { outputRequestListener?.invoke() }
     }
 
+    /** Whether mpv has somewhere to draw: false once the app is out of sight. */
+    fun hasSurface(): Boolean = synchronized(lock) { attachedSurface != null }
+
     /** The output the current or pending load asks for. */
     fun requestedOutput(): VideoOutput = synchronized(lock) { requested }
 
