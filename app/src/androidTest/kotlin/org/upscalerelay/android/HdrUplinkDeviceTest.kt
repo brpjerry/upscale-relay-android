@@ -36,8 +36,8 @@ import java.net.URL
  * Local HDR sources: what MediaExtractor reports, what the uplink sends
  * (PROTOCOL.md §3.5, §3.6), and what the relay streams back. Needs the
  * fixtures in the debug app's files directory, `-e hdrFixtures a.mkv,b.mp4`;
- * the relay tests also need the server (`-e auditHost`, default
- * 192.168.0.115). docs/ANDROID_DEVICE_NOTES.md says how the fixtures were made.
+ * the relay tests also need the server, `-e auditHost`.
+ * docs/ANDROID_DEVICE_NOTES.md says how the fixtures were made.
  */
 @RunWith(AndroidJUnit4::class)
 class HdrUplinkDeviceTest {
@@ -218,9 +218,10 @@ class HdrUplinkDeviceTest {
     }
 
     private fun prepare(model: RelayViewModel, tenBitVideo: Boolean) {
+        val host = requiredRelayHost()
         await("preferences", model) { it.preferencesLoaded }
         onMain {
-            model.setHost(InstrumentationRegistry.getArguments().getString("auditHost") ?: "192.168.0.115")
+            model.setHost(host)
             model.setAutoPlayNext(false)
             model.setModel("passthrough")
             model.setQualityTier("hevc-qp4")

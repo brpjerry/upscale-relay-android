@@ -3,7 +3,7 @@
 Audit branch: `fix/android-audit-2026-09-22`, based on Android `694efb2`
 (v0.18.1). Server contract: `dcbb20d2c5df8698ba59719844b636ad7a75a187`,
 the latest `fix/codebase-audit-2026-09-22` revision verified against origin.
-The installed relay at `192.168.0.115:8590` was used for passthrough device
+The installed relay at `192.0.2.10:8590` was used for passthrough device
 checks. The [handoff](RELAY_AUDIT_HANDOFF.md) supplied the initial regression
 targets; its pre-v0.18.0 observations are historical.
 

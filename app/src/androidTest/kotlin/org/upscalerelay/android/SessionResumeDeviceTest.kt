@@ -33,7 +33,7 @@ import java.net.URL
  *
  * `-e auditMediaPath <library file of 20+ minutes>`, `-e auditHost` and
  * `-e auditPort` naming the proxy, and `-e statusHost`/`-e statusPort` the
- * server itself (192.168.0.115:8590 by default).
+ * server itself (the proxy's host and 8590 by default).
  */
 @RunWith(AndroidJUnit4::class)
 class SessionResumeDeviceTest {
@@ -51,16 +51,15 @@ class SessionResumeDeviceTest {
         }
         val path = arguments.getString("auditMediaPath")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
-        val host = arguments.getString("auditHost")
-        assumeTrue("pass -e auditHost/-e auditPort naming the stall proxy", !host.isNullOrBlank())
-        val statusUrl = "http://${arguments.getString("statusHost") ?: "192.168.0.115"}:" +
+        val host = requiredRelayHost()
+        val statusUrl = "http://${arguments.getString("statusHost") ?: host}:" +
             "${arguments.getString("statusPort") ?: "8590"}/status"
         launchOverKeyguard().use { scenario ->
             lateinit var model: RelayViewModel
             scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
             await("preferences", model) { it.preferencesLoaded }
             onMain {
-                model.setHost(host!!)
+                model.setHost(host)
                 model.setPort(arguments.getString("auditPort") ?: "18590")
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")

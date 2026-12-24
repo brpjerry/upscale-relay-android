@@ -41,6 +41,7 @@ class AuditPlaybackDeviceTest {
         val arguments = InstrumentationRegistry.getArguments()
         val filename = arguments.getString("auditLocalFile")
         assumeTrue("pass -e auditLocalFile <fixture in app files>", !filename.isNullOrBlank())
+        val host = requiredRelayHost()
         require(filename == File(filename!!).name)
         val file = File(instrumentation.targetContext.filesDir, filename)
         check(file.isFile)
@@ -48,7 +49,7 @@ class AuditPlaybackDeviceTest {
             val model = model(scenario)
             await("preferences", model) { it.preferencesLoaded }
             onMain {
-                model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                model.setHost(host)
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")
                 model.setQualityTier("hevc-qp18")
@@ -84,11 +85,12 @@ class AuditPlaybackDeviceTest {
         val arguments = InstrumentationRegistry.getArguments()
         val path = arguments.getString("auditMediaPath")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
+        val host = requiredRelayHost()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val model = model(scenario)
             await("preferences", model) { it.preferencesLoaded }
             onMain {
-                model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                model.setHost(host)
                 model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")

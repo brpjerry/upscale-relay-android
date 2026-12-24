@@ -37,7 +37,8 @@ internal fun emptyWhenCorrupt(report: (CorruptionException) -> Unit): ReplaceFil
     }
 
 data class AppPreferences(
-    val host: String = "192.168.0.115",
+    /** Empty until the user has given or picked a server: the app has none of its own. */
+    val host: String = "",
     val port: Int = 8590,
     val autoPlayNext: Boolean = true,
     val model: String = "",
@@ -248,7 +249,11 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
     }
 
     private fun decode(preferences: Preferences) = AppPreferences(
-        host = preferences[Keys.HOST] ?: "192.168.0.115",
+        // Up to 1.4 the app had a built-in address, which it saved only once it
+        // was edited. Whoever used it keeps it through the record of the last
+        // connection ("host:port"). A changed port was always saved.
+        host = preferences[Keys.HOST]
+            ?: preferences[Keys.HISTORY_SCOPE_ORIGIN].orEmpty().substringBeforeLast(':', ""),
         port = preferences[Keys.PORT] ?: 8590,
         autoPlayNext = preferences[Keys.AUTO_PLAY_NEXT] ?: true,
         model = preferences[Keys.MODEL].orEmpty(),

@@ -1,9 +1,11 @@
 # Android device validation notes
 
+The addresses in these notes are examples.
+
 ## Relay v1.2.0 Auto virtual model — 2026-12-13
 
-Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB (`192.168.0.164:5555`)
-against the live Upscale Relay Server `v1.2.0` at `192.168.0.115:8590`
+Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB (`192.0.2.20:5555`)
+against the live Upscale Relay Server `v1.2.0` at `192.0.2.10:8590`
 advertising `Auto` (`auto: true`, `scale_factor` absent) first in
 `capabilities.models` with three ranges (`<=800`: `SD_Anime_Clean_Grain`,
 `<=1600`: `2x_AnimeJaNai_HD_V3.1Sharp1_Balanced_SPANF3_b8f64_unshuffle_fp16`,
@@ -40,8 +42,8 @@ above: `passthrough`).
 
 ## Relay v1.0.0 multi-model presets, server-side bounds, and adaptive icon — 2026-12-12
 
-Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB (`192.168.0.51:5555`)
-against the live Upscale Relay Server `v1.1.0` at `192.168.0.115:8590`
+Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB (`192.0.2.20:5555`)
+against the live Upscale Relay Server `v1.1.0` at `192.0.2.10:8590`
 advertising `.multi.json` preset `SD_Anime_Defringe_Grain` (`multi: true`,
 `scale_factor: 4`).
 
@@ -73,7 +75,7 @@ advertising `.multi.json` preset `SD_Anime_Defringe_Grain` (`multi: true`,
 ## Cached forward seeks within mpv's demuxer cache — 2026-12-06
 
 Galaxy Tab S9 Ultra (`SM_X910`), Android 16, over wireless ADB against the
-relay at `192.168.0.115:8590` on `passthrough`, `hevc-qp18`, 1080p SDR with
+relay at `192.0.2.10:8590` on `passthrough`, `hevc-qp18`, 1080p SDR with
 external HTTP audio/subtitles (`Girls und Panzer - MLLSD - 02`).
 
 - **`CachedForwardSeekDeviceTest`** (passed in 28.8 s):
@@ -98,7 +100,7 @@ external HTTP audio/subtitles (`Girls und Panzer - MLLSD - 02`).
 ## Settings changed while a file opens — 2026-11-04
 
 Galaxy Tab S9 Ultra, Android 16, over the keyguard, the relay at
-192.168.0.115:8590 on `passthrough`, Bad Girl S01E01 and E02 (1080p SDR).
+192.0.2.10:8590 on `passthrough`, Bad Girl S01E01 and E02 (1080p SDR).
 `SettingsRestartDeviceTest` makes each change once the controller reports
 OPENING, after the open has sent its settings. It passed 5/5, twice:
 
@@ -134,7 +136,7 @@ name, and a settings restart started 200 ms in, at E01's position
 
 ## HDR output — 2026-11-04
 
-Galaxy Tab S9 Ultra, Android 16, the relay at 192.168.0.115:8590 on
+Galaxy Tab S9 Ultra, Android 16, the relay at 192.0.2.10:8590 on
 `passthrough`, `hevc-qp4`, 2960x1848 cover, "Show HDR videos in HDR" on.
 `HdrOutputDeviceTest` passed all five tests in one run, mostly over the
 keyguard (PiP with the tablet unlocked). The display reported HDR at a
@@ -228,7 +230,7 @@ keyguard (PiP with the tablet unlocked). The display reported HDR at a
 
 ## "Use passthrough for 4K or higher resolution videos" — 2026-11-04
 
-Galaxy Tab S9 Ultra, Android 16, the relay at 192.168.0.115:8590 over
+Galaxy Tab S9 Ultra, Android 16, the relay at 192.0.2.10:8590 over
 Wi-Fi, chosen model `2x_AnimeJaNai_HD_V3_Compact`, 2960x1848 cover.
 `Passthrough4kDeviceTest` passed (41.6 s) with
 `Cyberpunk.Edgerunners.S02E01.MULTi.2160p…H265-YiLongMa.mkv` (HEVC, Dolby
@@ -278,7 +280,7 @@ server's owner. `Passthrough4kTest` covers which toggles restart.
 
 ## MP4 HDR10 boxes (`mdcv`, `clli`) — 2026-11-04
 
-Galaxy Tab S9 Ultra, Android 16, against the relay at 192.168.0.115:8590 on
+Galaxy Tab S9 Ultra, Android 16, against the relay at 192.0.2.10:8590 on
 `passthrough` and `hevc-qp4`, with `HdrUplinkDeviceTest` over the nine
 fixtures (DEVELOPMENT.md says how they were made). Both tests passed.
 
@@ -304,7 +306,7 @@ received what the 2026-11-03 entry below records.
 
 ## HDR output spike — 2026-11-03
 
-Galaxy Tab S9 Ultra, Android 16, the relay at 192.168.0.115:8590 on
+Galaxy Tab S9 Ultra, Android 16, the relay at 192.0.2.10:8590 on
 `passthrough`, `hevc-qp4`, 2960x1848 cover. The setup and full table are in
 docs/HDR_OUTPUT.md; the prototype is on branch
 `spike/android-hdr-output-prototype`. On the first day the tablet was locked,
@@ -354,7 +356,7 @@ watching.
 
 ## Local HDR sources and "Use 10 bit video" — 2026-11-03
 
-Galaxy Tab S9 Ultra, Android 16, against the relay at 192.168.0.115:8590 on
+Galaxy Tab S9 Ultra, Android 16, against the relay at 192.0.2.10:8590 on
 `passthrough` and `hevc-qp4`, with `HdrUplinkDeviceTest` (DEVELOPMENT.md
 says how its fixtures were cut from the server's files).
 
@@ -402,7 +404,7 @@ with no drops.
 ## 10-bit HDR downlink and SDR display mapping — 2026-11-03
 
 Galaxy Tab S9 Ultra `SM-X910`, Android 16/API 36, build `X910XXS6EZI2`,
-against the relay at 192.168.0.115:8590 (it advertises `high_bit_depth` and
+against the relay at 192.0.2.10:8590 (it advertises `high_bit_depth` and
 `display_mapping`, PROTOCOL.md §3.5 and §3.6). All on `passthrough`, 2960x1848
 cover. The panel reports HDR10, HLG and HDR10+ (no Dolby Vision) with a
 540-nit peak, but mpv shows SDR here, so every session asks for `"hdr"` and
@@ -478,7 +480,7 @@ the touch controller and cannot reproduce any of this.
 Audit baseline `694efb2` plus `fix/android-audit-2026-09-22` working-tree fixes;
 Galaxy Tab S9 Ultra `SM-X910`, Android 16/API 36, build `X910XXS6EZH3`.
 Co-installed debug package: `org.upscalerelay.android.debug`. Server:
-`192.168.0.115:8590`, updated server audit build supplied by the owner.
+`192.0.2.10:8590`, updated server audit build supplied by the owner.
 Validated debug APK: 84,429,756 bytes, SHA-256
 `637afb0479c02b4031bcc190fc03c3d8da295abc3faab1665cceda197a36f83c`.
 
@@ -650,7 +652,7 @@ episode (SAF uplink source) carried all recovery tests.
 
 The server advertised `_upscalerelay._tcp` (zeroconf, TXT: protocol, media
 port, server name). The tablet's connect panel listed
-`upscale-relay on <hostname>` with `192.168.0.115:8590` next to the untouched
+`upscale-relay on <hostname>` with `192.0.2.10:8590` next to the untouched
 manual fields, and one tap connected and browsed as usual.
 
 ### Ten-second interruption resume (acceptance gate)
@@ -703,7 +705,7 @@ end to end.
 ## Phase 4 device results — 2026-07-16/17
 
 The Phase 4 acceptance pass used the same Galaxy Tab S9 Ultra (`SM-X910`,
-Android 16 / API 36) against the TensorRT server at `192.168.0.115`, launched
+Android 16 / API 36) against the TensorRT server at `192.0.2.10`, launched
 without `--library` to prove local-source sessions need no server-side media.
 The test media were the two long-form MKVs in the tablet's `Movies/`
 directory, both H.264 1080p Matroska at about 23.7 minutes: a Netflix WEB-DL
@@ -781,7 +783,7 @@ from earlier testing) renders its opaque document id (`msf:…`) as the title.
 ## Phase 3 device results — 2026-07-16
 
 The Phase 3 APK was installed on the same Galaxy Tab S9 Ultra (`SM-X910`),
-Android 16 / API 36, against the TensorRT server at `192.168.0.115`. The server
+Android 16 / API 36, against the TensorRT server at `192.0.2.10`. The server
 library contained 12 episodes and advertised four models plus the original
 two Android hardware-HEVC choices. The expanded bandwidth ladder was added
 after this validation pass.
@@ -864,8 +866,8 @@ regression still needs to be repeated against the new server and APK.
 ## Phase 2 device results — 2026-07-16
 
 The device was a Galaxy Tab S9 Ultra (`SM-X910`) on Android 16 / API 36,
-connected as `192.168.0.51` for this run. The server remained the Ryzen 7
-9800X3D / RTX 5090 TensorRT host at `192.168.0.115`. Original audio and
+connected as `192.0.2.20` for this run. The server remained the Ryzen 7
+9800X3D / RTX 5090 TensorRT host at `192.0.2.10`. Original audio and
 subtitles came from the Range-capable server `/media` URL; the upscaled video
 continued over the framed media socket and per-epoch localhost mpv input.
 
@@ -959,7 +961,7 @@ and are the identifiers for the accepted artifact.
 - Build fingerprint:
   `samsung/gts9uwifixx/gts9uwifi:16/BP4A.251205.006/X910XXS6EZF1:user/release-keys`
 - Server: Ryzen 7 9800X3D, RTX 5090, TensorRT execution provider
-- Server / tablet IP: `192.168.0.115` / `192.168.0.164`
+- Server / tablet IP: `192.0.2.10` / `192.0.2.20`
 - Library root: Windows UNC share supplied to `relay-server --library`
 - Source: `[SubsPlease] Grow Up Show - Himawari no Circus-dan - 02 (1080p)
   [73E32C8A].mkv`, 1420.1 seconds, 23.976 fps

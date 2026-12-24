@@ -2659,6 +2659,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (state.playingPath != null || state.busy || !appInForeground) return false
         // Only a code gets in, and the user may just have been away to read it.
         if (state.pairingHere != null) return false
+        // A fresh install knows no server yet.
+        if (state.host.isBlank()) return false
         // On wake the UI state is the only signal; a failure event is proof
         // by itself.
         if (!connectionKnownDead &&
@@ -4000,7 +4002,7 @@ enum class TabletDestination { SERVER, LOCAL, RECENT, SETTINGS }
 enum class LibrarySort { NAME, DATE }
 
 data class RelayUiState(
-    val host: String = "192.168.0.115",
+    val host: String = "",
     val port: String = "8590",
     /** The size the server makes the video for: the window's, or the last one before Picture-in-Picture. */
     val display: DisplaySize = DisplaySize(2960, 1848),

@@ -31,9 +31,9 @@ import org.upscalerelay.protocol.LibraryNode
  *   explicitly to `passthrough`, which drops the "(above max resolution)" tag).
  *
  * Needs `-e uhdMediaPath <2160p library file>`, `-e sdMediaPath <SD/1080p
- * library file>`, and optionally `-e preset <multi preset name>` (defaults to
- * the first advertised `multi == true` model), `-e model <single >1x model>`
- * (defaults to `2x_AnimeJaNai_HD_V3_Compact`), `-e auditHost`, `-e auditPort`.
+ * library file>`, `-e auditHost`, and optionally `-e preset <multi preset name>`
+ * (defaults to the first advertised `multi == true` model), `-e model <single
+ * >1x model>` (defaults to `2x_AnimeJaNai_HD_V3_Compact`), `-e auditPort`.
  */
 @RunWith(AndroidJUnit4::class)
 class MultiModelAndBoundsDeviceTest {
@@ -51,13 +51,14 @@ class MultiModelAndBoundsDeviceTest {
         val uhd = arguments.getString("uhdMediaPath")
         val sd = arguments.getString("sdMediaPath")
         assumeTrue("pass -e uhdMediaPath and -e sdMediaPath <library files>", !uhd.isNullOrBlank() && !sd.isNullOrBlank())
+        val host = requiredRelayHost()
 
         launchOverKeyguard().use { scenario ->
             lateinit var model: RelayViewModel
             scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
             await("preferences", model) { it.preferencesLoaded }
             onMain {
-                model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                model.setHost(host)
                 model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(false)
                 model.connect()

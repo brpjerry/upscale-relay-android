@@ -134,7 +134,8 @@ object BackupCodec {
             "That backup was written by a newer version of the app (format $version)."
         }
 
-        val connection = root.obj("connection")
+        // A backup from an app that knew no server leaves the one here, with its port.
+        val connection = root.obj("connection")?.takeUnless { it.string("host")?.isBlank() == true }
         val playback = root.obj("playbackDefaults")
         val player = root.obj("player")
         val library = root.obj("library")
@@ -142,7 +143,7 @@ object BackupCodec {
         val historyLimit = (player?.int("playbackHistoryLimit") ?: current.playbackHistoryLimit)
             .coerceIn(1, MAX_POSITIONS_LIMIT)
         return current.copy(
-            host = connection?.string("host")?.trim()?.takeIf(String::isNotEmpty) ?: current.host,
+            host = connection?.string("host")?.trim() ?: current.host,
             port = connection?.int("port")?.takeIf { it in 1..65535 } ?: current.port,
             model = playback?.string("model") ?: current.model,
             qualityTier = playback?.string("qualityTier")?.takeIf(String::isNotEmpty)

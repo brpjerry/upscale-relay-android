@@ -13,7 +13,7 @@ class LibraryCacheCodecTest {
 
     @Test
     fun `snapshot round-trips the open directory and its parents`() {
-        val snapshot = LibrarySnapshot("192.168.0.115:8590", season, listOf(root, shows))
+        val snapshot = LibrarySnapshot("192.0.2.10:8590", season, listOf(root, shows))
         assertEquals(snapshot, LibraryCacheCodec.decode(checkNotNull(LibraryCacheCodec.encode(snapshot))))
     }
 

@@ -40,9 +40,8 @@ class PausedPositionDeviceTest {
             "Build with -PcoinstallDebug=true before running the device tests"
         }
         val path = arguments.getString("auditMediaPath")
-        val host = arguments.getString("auditHost")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
-        assumeTrue("pass -e auditHost <relay server>", !host.isNullOrBlank())
+        val host = requiredRelayHost()
         val original = runBlocking { preferences.snapshot() }
         try {
             launchOverKeyguard().use { scenario ->
@@ -50,7 +49,7 @@ class PausedPositionDeviceTest {
                 scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
                 await("preferences", model) { it.preferencesLoaded }
                 onMain {
-                    model.setHost(host!!)
+                    model.setHost(host)
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
                     model.setSkipSeconds(DEFAULT_SKIP_SECONDS)

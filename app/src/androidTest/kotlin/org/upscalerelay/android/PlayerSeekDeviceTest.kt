@@ -24,8 +24,8 @@ import kotlin.math.abs
  * The presses here are made back to back, which needs no timing: the first
  * has committed its target and the second must build on it. (The zero case
  * is PlaybackPositionTest's.) Needs the real relay:
- * `-e auditMediaPath <library file of 20+ minutes>`, and
- * `-e auditHost`/`-e auditPort` when it is not the default.
+ * `-e auditMediaPath <library file of 20+ minutes>`,
+ * `-e auditHost`, and `-e auditPort` when it is not 8590.
  */
 @RunWith(AndroidJUnit4::class)
 class PlayerSeekDeviceTest {
@@ -41,6 +41,7 @@ class PlayerSeekDeviceTest {
         }
         val path = arguments.getString("auditMediaPath")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
+        val host = requiredRelayHost()
         val original = runBlocking { preferences.snapshot() }
         try {
             launchOverKeyguard().use { scenario ->
@@ -48,7 +49,7 @@ class PlayerSeekDeviceTest {
                 scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
                 await("preferences", model) { it.preferencesLoaded }
                 onMain {
-                    model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                    model.setHost(host)
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
                     model.setModel("passthrough")

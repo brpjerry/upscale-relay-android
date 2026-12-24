@@ -32,8 +32,8 @@ import kotlin.math.abs
  * only after the open has read its settings, so the race is the real one
  * every run. Needs the real relay: `-e auditMediaPath <library file of 7+
  * minutes>` with a next file in its folder, `-e model <an upscaling model the
- * server has>` when not 2x_AnimeJaNai_HD_V3_Compact, and `-e auditHost`/
- * `-e auditPort` when it is not the default. Runs on passthrough except for
+ * server has>` when not 2x_AnimeJaNai_HD_V3_Compact, `-e auditHost`,
+ * and `-e auditPort` when it is not 8590. Runs on passthrough except for
  * the model change, which plays the upscaling model for a few seconds. The
  * reconnect test switches Wi-Fi off and on again, so adb must be on USB.
  */
@@ -264,12 +264,13 @@ class SettingsRestartDeviceTest {
         }
         val path = arguments.getString("auditMediaPath")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
+        val host = requiredRelayHost()
         launchOverKeyguard().use { scenario ->
             lateinit var model: RelayViewModel
             scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
             await("preferences", model) { it.preferencesLoaded }
             onMain {
-                model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                model.setHost(host)
                 model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(autoPlayNext)
                 model.setModel(PASSTHROUGH_MODEL)
