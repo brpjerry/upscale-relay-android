@@ -97,7 +97,7 @@ class SessionResumeDeviceTest {
 
             // Enough buffered to play through the dropout and its detection. A
             // server without a GPU is not much faster than the playback.
-            await("buffer for the dropout", model, 480_000) {
+            await("buffer for the dropout", model, 480_000, guard = ::noRecoveryUi) {
                 it.transportStats.reportedBufferMillis >= MIN_BUFFER_FOR_DROPOUT_MILLIS
             }
             val startedAt = SystemClock.elapsedRealtime()

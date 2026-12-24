@@ -29,7 +29,7 @@ import java.io.File
 
 /**
  * HDR output (docs/HDR_OUTPUT.md) on a device with an HDR display, against the
- * real relay on `passthrough`, `hevc-qp4`, cover:
+ * real relay on `passthrough`, `hevc-qp4` (or `-e auditTier`), cover:
  *
  * - an HDR server file plays as PQ through the relay layer, the panel goes to
  *   HDR (`mIsHdrLayerPresent`), with no drops, subtitles at the display's peak;

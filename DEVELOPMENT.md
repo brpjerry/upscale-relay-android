@@ -89,11 +89,16 @@ relay-server --models-dir <an empty folder> --library <a folder with videos> \
 ```
 
 `lossless-hevc` is the one level it can make: pass `-e auditTier lossless-hevc`
-and no `otherTier`. An emulator on the same computer needs three settings
-first. The server scales each video to the display, so a small one keeps it
-fast enough. Android's one-time message about full screen takes the keys that
-the tests press, until it is confirmed. And with mobile data on, nothing is
-lost when a test turns off Wi-Fi:
+and no `otherTier`. This server does not map HDR, so leave out
+`-e mappedHdrPath` and the `dv81` files. The dropout test waits for 90 seconds
+of video in the 768 MiB cache, so the lossless stream has to stay below
+70 Mbps: take a small display and a clip without much grain.
+
+An emulator on the same computer needs three settings first. The server scales
+each video to the display, so a small one keeps it fast and the stream small.
+Android's one-time message about full screen takes the keys that the tests
+press, until it is confirmed. And with mobile data on, nothing is lost when a
+test turns off Wi-Fi:
 
 ```text
 adb shell "wm size 1280x800; wm density 160"

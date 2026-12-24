@@ -67,7 +67,7 @@ class SettingsRestartDeviceTest {
             "the server has no model $chosen: pass -e model <an upscaling model it has>",
             model.ui.value.capabilities?.models.orEmpty().any { it.name == chosen },
         )
-        onMain { model.setQualityTier(relayTier()) }
+        onMain { model.setQualityTier(relayTier(default = model.ui.value.qualityTier)) }
         saveResumePoint(model, path)
         val opened = openAndChange(model, path) { model.setModel(chosen) }
         // The open published passthrough, which it read; the choice made
