@@ -17,7 +17,6 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.upscalerelay.client.PASSTHROUGH_MODEL
-import org.upscalerelay.client.RelaySessionController
 import org.upscalerelay.client.SessionState
 import org.upscalerelay.player.mpv.MpvPlaybackState
 import org.upscalerelay.protocol.LibraryNode
@@ -103,15 +102,9 @@ class AutoModelDeviceTest {
             assertEquals(PASSTHROUGH_MODEL, model.ui.value.selectedModel)
             assertEquals(PASSTHROUGH_MODEL, runBlocking { preferences.snapshot() }.model)
 
-            val tiers = caps.qualityOptions
-                .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
-                .map { it.id }
-            check(tiers.isNotEmpty()) { "no Android HEVC quality tier advertised: ${caps.qualityOptions}" }
-            val tier = tiers.last()
-
             onMain {
                 model.setModel("Auto")
-                model.setQualityTier(tier)
+                model.setQualityTier(relayTier())
             }
             assertEquals("Auto", model.ui.value.selectedModel)
 

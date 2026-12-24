@@ -227,7 +227,7 @@ class HdrUplinkDeviceTest {
             model.setPort(InstrumentationRegistry.getArguments().getString("auditPort") ?: "8590")
             model.setAutoPlayNext(false)
             model.setModel("passthrough")
-            model.setQualityTier("hevc-qp4")
+            model.setQualityTier(relayTier("hevc-qp4"))
             model.setTenBitVideo(tenBitVideo)
             // What `expected` says comes back is for an SDR display; on an HDR
             // panel the app would otherwise name pq (HdrOutputDeviceTest).

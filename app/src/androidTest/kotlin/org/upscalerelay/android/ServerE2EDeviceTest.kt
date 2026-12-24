@@ -144,6 +144,7 @@ class ServerE2EDeviceTest {
         val host = arguments.getString("e2eHost")
         val port = arguments.getString("e2ePort")
         assumeTrue("pass -e e2eHost <host> -e e2ePort <port>", !host.isNullOrBlank() && !port.isNullOrBlank())
+        val tier = relayTier()
         val original = runBlocking { preferences.snapshot() }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
@@ -155,7 +156,7 @@ class ServerE2EDeviceTest {
                     model.setPort(port!!)
                     model.setAutoPlayNext(false)
                     model.setModel("passthrough")
-                    model.setQualityTier("hevc-qp18")
+                    model.setQualityTier(tier)
                     model.setFitMode("fit")
                     model.connect()
                 }

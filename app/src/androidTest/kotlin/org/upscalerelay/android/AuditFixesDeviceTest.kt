@@ -319,7 +319,7 @@ class AuditFixesDeviceTest {
             preferences.setPort(port)
             preferences.setAutoPlayNext(false)
             preferences.setModel("passthrough")
-            preferences.setQualityTier("hevc-qp18")
+            preferences.setQualityTier(relayTier())
         }
         try {
             val file = findServerVideo()

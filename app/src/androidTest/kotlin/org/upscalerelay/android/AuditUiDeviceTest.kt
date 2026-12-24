@@ -296,8 +296,8 @@ class AuditUiDeviceTest {
      * plain one brought the status and navigation bars back over the picture
      * for as long as it was open.
      */
-    // Bugs caught: 0, False positives: 2 (Android's one-time full-screen message
-    // took the Back; an open notification shade did)
+    // Bugs caught: 0, False positives: 3 (Android's one-time full-screen message
+    // took the Back, twice; an open notification shade did)
     @Test
     fun aPlayerSheetLeavesTheSystemBarsHidden() = withClipPlaying {
         // Whether the bars show at any moment of the next second and a half:
@@ -348,7 +348,8 @@ class AuditUiDeviceTest {
      * library" first, and Space then pressed that. The touches and keys go
      * through the system here: Compose's own test input skips that step.
      */
-    // Bugs caught: 0, False positives: 1 (an open notification shade took the keys)
+    // Bugs caught: 0, False positives: 2 (an open notification shade took the
+    // keys; Android's one-time full-screen message did)
     @Test
     fun keysReachThePlayerRightAfterATapOnThePicture() = withClipPlaying {
         val skip = 50
@@ -370,7 +371,7 @@ class AuditUiDeviceTest {
         }
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1 (Android's one-time full-screen message took the keys)
     @Test
     fun tabReachesAButtonThatSpaceAndEnterPressUntilTheNextTouch() = withClipPlaying {
         val inSheet = "Player preferences apply"
@@ -394,7 +395,7 @@ class AuditUiDeviceTest {
     }
 
     /** The focus goes back to the picture when its button goes, and stays on one that remains. */
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1 (Android's one-time full-screen message took the keys)
     @Test
     fun hidingTheControlsTakesTheKeysOnlyFromTheirOwnButtons() = withClipPlaying(
         start = {

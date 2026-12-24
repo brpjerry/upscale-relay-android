@@ -29,7 +29,7 @@ import java.io.File
 
 /**
  * HDR output (docs/HDR_OUTPUT.md) on a device with an HDR display, against the
- * real relay on `passthrough`, `hevc-qp4`, cover:
+ * real relay on `passthrough`, `hevc-qp4` (or `-e auditTier`), cover:
  *
  * - an HDR server file plays as PQ through the relay layer, the panel goes to
  *   HDR (`mIsHdrLayerPresent`), with no drops, subtitles at the display's peak;
@@ -82,6 +82,7 @@ class HdrOutputDeviceTest {
         assertNoDrops(model, "after the seek", 8_000)
     }
 
+    // Bugs caught: 0, False positives: 1 (an emulator draws in software and drops pictures)
     @Test
     fun anSdrVideoPlaysAsBefore() = player("sdr") { model ->
         open(model, path("sdrPath"))
@@ -296,7 +297,7 @@ class HdrOutputDeviceTest {
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
                     model.setModel("passthrough")
-                    model.setQualityTier("hevc-qp4")
+                    model.setQualityTier(relayTier("hevc-qp4"))
                     model.setFitMode(fitMode)
                     model.setHdrOutput(true)
                     model.connect()

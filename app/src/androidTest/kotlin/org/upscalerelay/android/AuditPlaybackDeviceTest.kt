@@ -53,7 +53,7 @@ class AuditPlaybackDeviceTest {
                 model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")
-                model.setQualityTier("hevc-qp18")
+                model.setQualityTier(relayTier())
                 // An open would use the connection made at launch, to the server that was saved.
                 model.connect()
             }
@@ -98,7 +98,7 @@ class AuditPlaybackDeviceTest {
                 model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")
-                model.setQualityTier("hevc-qp18")
+                model.setQualityTier(relayTier())
                 model.connect()
             }
             await("connect", model) { it.sessionState == SessionState.BROWSING && !it.busy }
