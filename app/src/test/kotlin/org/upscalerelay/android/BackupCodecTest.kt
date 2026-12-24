@@ -40,7 +40,6 @@ class BackupCodecTest {
         displayResampleSync = true,
         interpolationEnabled = true,
         interpolationScaler = "mitchell",
-        backgroundPlayback = false,
         fileLoggingEnabled = true,
         librarySort = "DATE",
         lastDestination = "LOCAL",

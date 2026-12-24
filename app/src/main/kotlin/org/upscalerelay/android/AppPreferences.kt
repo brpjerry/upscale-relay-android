@@ -58,7 +58,6 @@ data class AppPreferences(
     val displayResampleSync: Boolean = false,
     val interpolationEnabled: Boolean = false,
     val interpolationScaler: String = "oversample",
-    val backgroundPlayback: Boolean = true,
     val fileLoggingEnabled: Boolean = false,
     val librarySort: String = "NAME",
     val lastDestination: String = "",
@@ -116,7 +115,6 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
     suspend fun setDisplayResampleSync(value: Boolean) = set(Keys.DISPLAY_RESAMPLE_SYNC, value)
     suspend fun setInterpolationEnabled(value: Boolean) = set(Keys.INTERPOLATION_ENABLED, value)
     suspend fun setInterpolationScaler(value: String) = set(Keys.INTERPOLATION_SCALER, value)
-    suspend fun setBackgroundPlayback(value: Boolean) = set(Keys.BACKGROUND_PLAYBACK, value)
     suspend fun setFileLoggingEnabled(value: Boolean) = set(Keys.FILE_LOGGING, value)
     suspend fun setLibrarySort(value: String) = set(Keys.LIBRARY_SORT, value)
     suspend fun setPlaybackHistoryLimit(value: Int) =
@@ -154,7 +152,6 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
             preferences[Keys.DISPLAY_RESAMPLE_SYNC] = value.displayResampleSync
             preferences[Keys.INTERPOLATION_ENABLED] = value.interpolationEnabled
             preferences[Keys.INTERPOLATION_SCALER] = value.interpolationScaler
-            preferences[Keys.BACKGROUND_PLAYBACK] = value.backgroundPlayback
             preferences[Keys.FILE_LOGGING] = value.fileLoggingEnabled
             preferences[Keys.LIBRARY_SORT] = value.librarySort
             preferences[Keys.LAST_DESTINATION] = value.lastDestination
@@ -272,7 +269,6 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
         displayResampleSync = preferences[Keys.DISPLAY_RESAMPLE_SYNC] ?: false,
         interpolationEnabled = preferences[Keys.INTERPOLATION_ENABLED] ?: false,
         interpolationScaler = preferences[Keys.INTERPOLATION_SCALER] ?: "oversample",
-        backgroundPlayback = preferences[Keys.BACKGROUND_PLAYBACK] ?: true,
         fileLoggingEnabled = preferences[Keys.FILE_LOGGING] ?: false,
         librarySort = preferences[Keys.LIBRARY_SORT] ?: "NAME",
         lastDestination = preferences[Keys.LAST_DESTINATION].orEmpty(),
@@ -310,7 +306,6 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
         val DISPLAY_RESAMPLE_SYNC = booleanPreferencesKey("display_resample_sync")
         val INTERPOLATION_ENABLED = booleanPreferencesKey("interpolation_enabled")
         val INTERPOLATION_SCALER = stringPreferencesKey("interpolation_scaler")
-        val BACKGROUND_PLAYBACK = booleanPreferencesKey("background_playback")
         val FILE_LOGGING = booleanPreferencesKey("file_logging_enabled")
         val LIBRARY_SORT = stringPreferencesKey("library_sort")
         val LAST_DESTINATION = stringPreferencesKey("last_destination")

@@ -322,6 +322,13 @@ is specific to this app.
   (`PlaybackControl.seekLater`), which `restartPlayback` reads just before it
   seeks the new stream; one that comes later still runs after publishing. Only
   between two files is it dropped.
+- **Nothing plays or loads out of sight.** `onStop` pauses (Picture-in-Picture
+  is in sight), media controls are ignored (`inSight`), and a reconnect waits
+  in `beginAutoResume` for the app to come back. A load without a Surface waits
+  out the player's connect window, fails and reconnects, which opened a new
+  session on the server every 30 seconds. The Surface goes a moment before
+  `onStop`, so what runs on its own meanwhile, like the drift watchdog, asks
+  `playerEngine.hasSurface()`.
 - **Every start of playback asks for the audio focus first (`AudioFocus`).**
   Another app can have taken it since the last one, for good or for a moment,
   and a permanent loss ends the request: only a new one gets later

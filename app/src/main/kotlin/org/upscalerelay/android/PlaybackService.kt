@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -33,6 +34,8 @@ object PlaybackBridge {
         val active: Boolean = false,
         val title: String = "",
         val playing: Boolean = false,
+        /** Whether the player can be seen, also in Picture-in-Picture. */
+        val inSight: Boolean = true,
     )
 
     interface Controls {
@@ -53,9 +56,10 @@ object PlaybackBridge {
 /**
  * Foreground media-playback service. It owns nothing but the notification:
  * playback itself stays with the Activity-scoped ViewModel, and the service
- * simply keeps the process foreground while a relay session is active in the
- * background and mirrors the MediaSession into a MediaStyle notification for
- * the shade and lock screen.
+ * keeps the process and its connections alive while a video is open, so that
+ * coming back to a paused one is quick, and mirrors the MediaSession into a
+ * MediaStyle notification for the shade and lock screen. Nothing plays while
+ * the app is out of sight.
  */
 class PlaybackService : Service() {
     private var scope: CoroutineScope? = null
@@ -74,8 +78,8 @@ class PlaybackService : Service() {
                 NotificationManager.IMPORTANCE_LOW,
             ).apply { description = "Active relay playback controls" },
         )
-        // Background streaming dies without these: Samsung's standby Wi-Fi
-        // power-save drops the relay sockets within seconds of screen-off.
+        // A paused video's connections die without these: Samsung's standby
+        // Wi-Fi power-save drops the relay sockets within seconds of screen-off.
         val power = getSystemService(PowerManager::class.java)
         wakeLock = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "upscalerelay:playback")
             .apply { setReferenceCounted(false) }
@@ -101,8 +105,6 @@ class PlaybackService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, buildNotification(snapshot))
         }
-        wakeLock?.takeIf { !it.isHeld }?.acquire(WAKE_LOCK_LIMIT_MILLIS)
-        wifiLock?.takeIf { !it.isHeld }?.acquire()
         if (scope == null) {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { active ->
                 active.launch {
@@ -113,6 +115,14 @@ class PlaybackService : Service() {
                         } else {
                             getSystemService(NotificationManager::class.java)
                                 .notify(NOTIFICATION_ID, buildNotification(current))
+                            if (current.inSight) {
+                                stayAwake(WAKE_LOCK_LIMIT_MILLIS)
+                            } else {
+                                // Awake a little longer, to let go of the Wi-Fi too.
+                                stayAwake(AWAY_LIMIT_MILLIS + 5_000)
+                                delay(AWAY_LIMIT_MILLIS)
+                                letSleep()
+                            }
                         }
                     }
                 }
@@ -121,9 +131,19 @@ class PlaybackService : Service() {
         return START_NOT_STICKY
     }
 
-    override fun onDestroy() {
+    private fun stayAwake(limitMillis: Long) {
+        // Not reference counted: this moves the limit of a lock already held.
+        wakeLock?.acquire(limitMillis)
+        wifiLock?.takeIf { !it.isHeld }?.acquire()
+    }
+
+    private fun letSleep() {
         wakeLock?.takeIf { it.isHeld }?.release()
         wifiLock?.takeIf { it.isHeld }?.release()
+    }
+
+    override fun onDestroy() {
+        letSleep()
         scope?.cancel()
         scope = null
         super.onDestroy()
@@ -155,6 +175,9 @@ class PlaybackService : Service() {
         // Safety bound so an orphaned lock cannot drain the battery for more
         // than one feature film; normal teardown releases far earlier.
         private const val WAKE_LOCK_LIMIT_MILLIS = 4L * 60 * 60 * 1000
+        // How long a paused video's connections are kept once the app is out of
+        // sight. After that the tablet may sleep; coming back reconnects.
+        private const val AWAY_LIMIT_MILLIS = 10L * 60 * 1000
         const val ACTION_STOP = "org.upscalerelay.android.action.STOP_PLAYBACK"
 
         fun start(context: Context) {

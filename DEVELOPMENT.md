@@ -20,11 +20,10 @@ Ultra:
   confirmations retain that compatibility path unchanged.
 - mDNS discovery of servers, automatic reconnect/resume with a failure
   taxonomy, mid-play model/quality/framing changes, and sustain warnings.
-- MediaSession with lock-screen/notification controls, audio focus,
-  background playback (foreground service with wake/Wi-Fi locks),
-  Picture-in-Picture, typed mpv preferences (display-resample,
-  interpolation, scaler), keyboard shortcuts, and watch-position resume for
-  both sources.
+- MediaSession with lock-screen/notification controls, audio focus, a pause
+  whenever the app is left or the screen goes off, Picture-in-Picture, typed
+  mpv preferences (display-resample, interpolation, scaler), keyboard
+  shortcuts, and watch-position resume for both sources.
 - Remaining: S Pen/DeX hands-on smoke, a PGS/VobSub bitmap-subtitle sample,
   and Phase 6 (SMB, endurance, release hardening).
 
@@ -315,7 +314,8 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
   ordinary configuration recreation replaces only the `SurfaceView`; a stale
   callback from an older view cannot detach the newer Surface. Back from
   playback tears down sockets and the server session before reconnecting.
-- Background playback holds a partial WakeLock and WifiLock from the
-  foreground service — without them, standby Wi-Fi power-save kills the
-  relay sockets within seconds of screen-off. Video parks in mpv's null vo
-  while backgrounded and catches back up to the audio clock on return.
+- Nothing plays out of sight: leaving the app or turning the screen off
+  pauses. The foreground service keeps a partial WakeLock and WifiLock for ten
+  more minutes, so that coming back is quick — without them, standby Wi-Fi
+  power-save kills the relay sockets within seconds of screen-off. After that
+  the tablet may sleep, and coming back reconnects.

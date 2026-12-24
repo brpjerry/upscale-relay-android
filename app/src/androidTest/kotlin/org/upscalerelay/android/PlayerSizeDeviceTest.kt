@@ -72,7 +72,7 @@ class PlayerSizeDeviceTest {
         assertEquals(full.size(), playing(model, after = small).size())
     }
 
-    /** Runs [body] with a server video playing in full screen, sound going on in the background. */
+    /** Runs [body] with a server video playing in full screen. */
     private fun withPlayer(body: (ActivityScenario<MainActivity>, RelayViewModel, SessionInfo) -> Unit) {
         check(context.packageName.endsWith(".debug")) {
             "Build with -PcoinstallDebug=true before running the device tests"
@@ -92,7 +92,6 @@ class PlayerSizeDeviceTest {
                     model.setHost(host!!)
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
-                    model.setBackgroundPlayback(true)
                     model.setResizeAlgorithm("")
                     model.setModel("passthrough")
                     model.setQualityTier(arguments.getString("auditTier") ?: "hevc-qp18")
@@ -112,7 +111,6 @@ class PlayerSizeDeviceTest {
                 preferences.setHost(original.host)
                 preferences.setPort(original.port)
                 preferences.setAutoPlayNext(original.autoPlayNext)
-                preferences.setBackgroundPlayback(original.backgroundPlayback)
                 preferences.setResizeAlgorithm(original.resizeAlgorithm)
                 preferences.setModel(original.model)
                 preferences.setQualityTier(original.qualityTier)
