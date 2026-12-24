@@ -148,9 +148,10 @@ class HdrUplinkDeviceTest {
         val name = InstrumentationRegistry.getArguments().getString("editListFixture")
         assumeTrue("pass -e editListFixture <an MP4 with negative sample times>", !name.isNullOrBlank())
         val file = File(instrumentation.targetContext.filesDir, name!!).also { check(it.isFile) }
+        val host = requiredRelayHost()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val model = model(scenario)
-            prepare(model, tenBitVideo = false)
+            prepare(model, host, tenBitVideo = false)
             play(model, file)
             await("${file.name} past 5 s with audio", model) {
                 it.mpvMetrics.positionSeconds > 5 && it.mpvMetrics.audioPtsSeconds > 5
@@ -166,9 +167,10 @@ class HdrUplinkDeviceTest {
     @Test
     fun localHdrStreamsAsTheServerShouldSendIt() {
         val files = fixtures()
+        val host = requiredRelayHost()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val model = model(scenario)
-            prepare(model, tenBitVideo = false)
+            prepare(model, host, tenBitVideo = false)
             for (file in files) {
                 val want = expected[file.name] ?: continue
                 play(model, file)
@@ -191,9 +193,10 @@ class HdrUplinkDeviceTest {
     @Test
     fun tenBitVideoWidensAnSdrSourceAndTurningItOffRestarts() {
         val file = fixtures().first()
+        val host = requiredRelayHost()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val model = model(scenario)
-            prepare(model, tenBitVideo = true)
+            prepare(model, host, tenBitVideo = true)
             try {
                 play(model, file)
                 assertEquals("${file.name} under \"all\"", 10, model.ui.value.session?.downlinkBitDepth)
@@ -217,11 +220,11 @@ class HdrUplinkDeviceTest {
         runBlocking { AppPreferencesStore(instrumentation.targetContext).setHdrOutput(true) }
     }
 
-    private fun prepare(model: RelayViewModel, tenBitVideo: Boolean) {
-        val host = requiredRelayHost()
+    private fun prepare(model: RelayViewModel, host: String, tenBitVideo: Boolean) {
         await("preferences", model) { it.preferencesLoaded }
         onMain {
             model.setHost(host)
+            model.setPort(InstrumentationRegistry.getArguments().getString("auditPort") ?: "8590")
             model.setAutoPlayNext(false)
             model.setModel("passthrough")
             model.setQualityTier("hevc-qp4")
@@ -229,7 +232,10 @@ class HdrUplinkDeviceTest {
             // What `expected` says comes back is for an SDR display; on an HDR
             // panel the app would otherwise name pq (HdrOutputDeviceTest).
             model.setHdrOutput(false)
+            // An open would use the connection made at launch, to the server that was saved.
+            model.connect()
         }
+        await("connect", model, 30_000) { it.sessionState == SessionState.BROWSING && !it.busy }
     }
 
     private fun play(model: RelayViewModel, file: File) {

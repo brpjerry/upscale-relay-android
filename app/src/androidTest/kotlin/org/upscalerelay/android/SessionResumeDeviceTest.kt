@@ -52,8 +52,10 @@ class SessionResumeDeviceTest {
         val path = arguments.getString("auditMediaPath")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
         val host = requiredRelayHost()
-        val statusUrl = "http://${arguments.getString("statusHost") ?: host}:" +
-            "${arguments.getString("statusPort") ?: "8590"}/status"
+        val statusUrl = URL(
+            "http", arguments.getString("statusHost") ?: host,
+            arguments.getString("statusPort")?.toInt() ?: 8590, "/status",
+        ).toString()
         launchOverKeyguard().use { scenario ->
             lateinit var model: RelayViewModel
             scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }

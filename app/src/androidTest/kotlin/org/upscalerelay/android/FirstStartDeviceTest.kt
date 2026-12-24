@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -23,7 +24,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.upscalerelay.client.SessionState
 
-/** The first start, before the app knows a server. Needs no relay; the saved address is put back. */
+/** The first start, before the app knows a server. Needs no relay; what was saved is put back. */
 @RunWith(AndroidJUnit4::class)
 class FirstStartDeviceTest {
     @get:Rule
@@ -40,18 +41,24 @@ class FirstStartDeviceTest {
         }
         val preferences = AppPreferencesStore(context)
         val original = runBlocking { preferences.snapshot() }
-        runBlocking { preferences.setHost("") }
+        runBlocking {
+            preferences.setHost("")
+            preferences.setLastDestination("")
+        }
         try {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var model: RelayViewModel
                 scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
                 compose.waitUntil(20_000) { model.ui.value.preferencesLoaded }
-                instrumentation.runOnMainSync { model.selectDestination(TabletDestination.SERVER) }
                 compose.onNodeWithText("Enter the server's address").assertIsDisplayed()
                 compose.onNode(hostField).assert(markedWrong.not())
 
                 // Coming back re-makes a dead connection, but here there was none.
                 scenario.moveToState(Lifecycle.State.CREATED)
+                // The app counts as left only a moment after its screen is.
+                compose.waitUntil(10_000) {
+                    ProcessLifecycleOwner.get().lifecycle.currentStateFlow.value == Lifecycle.State.CREATED
+                }
                 scenario.moveToState(Lifecycle.State.RESUMED)
                 compose.waitForIdle()
                 assertEquals(SessionState.DISCONNECTED, model.ui.value.sessionState)
@@ -62,7 +69,10 @@ class FirstStartDeviceTest {
                 compose.onNode(hostField).assert(markedWrong)
             }
         } finally {
-            runBlocking { preferences.setHost(original.host) }
+            runBlocking {
+                preferences.setHost(original.host)
+                preferences.setLastDestination(original.lastDestination)
+            }
         }
     }
 

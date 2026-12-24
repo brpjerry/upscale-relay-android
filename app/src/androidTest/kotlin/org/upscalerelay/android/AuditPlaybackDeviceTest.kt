@@ -50,11 +50,15 @@ class AuditPlaybackDeviceTest {
             await("preferences", model) { it.preferencesLoaded }
             onMain {
                 model.setHost(host)
+                model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")
                 model.setQualityTier("hevc-qp18")
-                model.openLocalDocument(Uri.fromFile(file).toString())
+                // An open would use the connection made at launch, to the server that was saved.
+                model.connect()
             }
+            await("connect", model) { it.sessionState == SessionState.BROWSING && !it.busy }
+            onMain { model.openLocalDocument(Uri.fromFile(file).toString()) }
             await("local relay", model, 90_000) {
                 it.playerState == MpvPlaybackState.PLAYING && it.mpvMetrics.positionSeconds > 1 && !it.busy
             }

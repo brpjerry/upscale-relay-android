@@ -74,6 +74,7 @@ class AuditUiDeviceTest {
     @Test
     fun invalidPortIsReportedOnTheSettingsScreen() {
         withSettings {
+            textField(HOST).performTextReplacement("127.0.0.1")
             textField(PORT).performTextReplacement("0")
             connectButton().performClick()
             awaitText("Enter a valid host and port.")
