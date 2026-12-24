@@ -2597,9 +2597,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             var lastError = failure.summary
             var tries = 0
             while (true) {
-                val networkBefore = networkEpoch.value
+                var networkBefore = networkEpoch.value
                 try {
-                    restartPlayback(origin, position)
+                    restartPlayback(origin, position) { networkBefore = networkEpoch.value }
                     resumeCount += 1
                     AppLog.i(TAG, "playback reconnected")
                     pendingFailure = null
@@ -2724,19 +2724,20 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      * restarts; it takes the published stream down (streamOpenedWith null)
      * and publishes the next with the settings it read, as every path that
      * publishes a relay session must. Out of sight it only takes the old one
-     * down; the next one waits for the app to come back.
+     * down; the next one waits for the app to come back. [onConnecting] is
+     * called when that wait and the one for a network are over.
      */
     private suspend fun restartPlayback(
         origin: PlaybackOrigin,
         positionSeconds: Double,
         preserveTrackChoices: Boolean = true,
+        onConnecting: () -> Unit = {},
     ) {
         cleanupFailure?.let { throw it }
         streamOpenedWith = null
-        if (appInForeground) awaitNetwork()
         stopPlayerForDisposal(preserveTrackChoices)
         withContext(Dispatchers.IO) { disposeController() }
-        val (next, connected, state) = connectInSight()
+        val (next, connected, state) = connectInSight(onConnecting)
         val host = state.host.trim()
         val port = state.port.toIntOrNull() ?: 8590
         val model = state.selectedModel.takeIf { selected ->
@@ -2848,13 +2849,17 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      * ask for the next. If the app is left meanwhile, the connection is closed
      * and made again later: it may not live as long as the user is away.
      */
-    private suspend fun connectInSight(): Triple<RelaySessionController, ConnectedLibrary, RelayUiState> {
+    private suspend fun connectInSight(
+        onConnecting: () -> Unit,
+    ): Triple<RelaySessionController, ConnectedLibrary, RelayUiState> {
         while (true) {
             if (!appInForeground) {
                 AppLog.i(TAG, "the next stream waits for the app to come back")
                 inForeground.first { it }
-                awaitNetwork()
             }
+            awaitNetwork()
+            if (!appInForeground) continue
+            onConnecting()
             val state = mutableUi.value
             val next = newController(state.host.trim(), state.port.toIntOrNull() ?: 8590)
             controller = next

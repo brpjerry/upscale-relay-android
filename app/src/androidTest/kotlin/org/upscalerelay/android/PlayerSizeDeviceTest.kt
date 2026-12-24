@@ -54,7 +54,9 @@ class PlayerSizeDeviceTest {
     }
 
     /** As after split screen. The new stream needs a Surface, so it waits until the player is on screen. */
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 2
+    // (Both on a busy emulator: it wanted a second of playback within four seconds, and it made the
+    // player larger before leaving, so that the reload could begin before the app was out of sight.)
     @Test
     fun aStreamMadeForASmallerPlayerIsMadeAnewOnceInSight() = withPlayer { scenario, model, full ->
         val display = model.ui.value.display
@@ -65,8 +67,9 @@ class PlayerSizeDeviceTest {
         val small = playing(model, after = full)
         assertTrue("${small.size()} is smaller than ${full.size()}", small.downlinkWidth < full.downlinkWidth)
 
-        onMain { model.updateDisplaySize(display.width, display.height) }
         scenario.onActivity { it.moveTaskToBack(true) }
+        await("the pause by leaving", model) { it.paused && it.mpvMetrics.paused }
+        onMain { model.updateDisplaySize(display.width, display.height) }
         keepsPlaying(small, model, "growing out of sight", inSight = false)
         comeBack()
         assertEquals(full.size(), playing(model, after = small).size())
@@ -137,9 +140,14 @@ class PlayerSizeDeviceTest {
             assertNull(label, state.error)
             SystemClock.sleep(20)
         }
-        val played = model.ui.value.mpvMetrics.positionSeconds - from
         assertEquals("$label: paused", !inSight, model.ui.value.paused)
-        assertEquals("$label: played $played s", inSight, played > 1)
+        if (inSight) {
+            // A slow device may need longer than the time above.
+            await("$label: the picture advances", model) { it.mpvMetrics.positionSeconds > from + 1 }
+            assertEquals("$label reloads nothing", session, model.ui.value.session)
+        } else {
+            assertEquals("$label: holds its position", from, model.ui.value.mpvMetrics.positionSeconds, 0.6)
+        }
     }
 
     private fun SessionInfo.size() = "${downlinkWidth}x$downlinkHeight"
