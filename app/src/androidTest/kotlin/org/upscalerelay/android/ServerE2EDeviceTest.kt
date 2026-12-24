@@ -155,7 +155,7 @@ class ServerE2EDeviceTest {
                     model.setPort(port!!)
                     model.setAutoPlayNext(false)
                     model.setModel("passthrough")
-                    model.setQualityTier("hevc-qp18")
+                    model.setQualityTier(relayTier())
                     model.setFitMode("fit")
                     model.connect()
                 }

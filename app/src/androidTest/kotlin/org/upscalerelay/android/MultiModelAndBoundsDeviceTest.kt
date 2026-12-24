@@ -13,7 +13,6 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.upscalerelay.client.PASSTHROUGH_MODEL
-import org.upscalerelay.client.RelaySessionController
 import org.upscalerelay.client.SessionState
 import org.upscalerelay.player.mpv.MpvPlaybackState
 import org.upscalerelay.protocol.LibraryNode
@@ -31,7 +30,8 @@ import org.upscalerelay.protocol.LibraryNode
  *   explicitly to `passthrough`, which drops the "(above max resolution)" tag).
  *
  * Needs `-e uhdMediaPath <2160p library file>`, `-e sdMediaPath <SD/1080p
- * library file>`, `-e auditHost`, and optionally `-e preset <multi preset name>`
+ * library file>`, `-e auditHost`, two quality levels the server can make
+ * (`-e auditTier`, `-e otherTier`), and optionally `-e preset <multi preset name>`
  * (defaults to the first advertised `multi == true` model), `-e model <single
  * >1x model>` (defaults to `2x_AnimeJaNai_HD_V3_Compact`), `-e auditPort`.
  */
@@ -52,6 +52,7 @@ class MultiModelAndBoundsDeviceTest {
         val sd = arguments.getString("sdMediaPath")
         assumeTrue("pass -e uhdMediaPath and -e sdMediaPath <library files>", !uhd.isNullOrBlank() && !sd.isNullOrBlank())
         val host = requiredRelayHost()
+        val (openTier, restartTier) = requiredRelayTiers()
 
         launchOverKeyguard().use { scenario ->
             lateinit var model: RelayViewModel
@@ -77,12 +78,6 @@ class MultiModelAndBoundsDeviceTest {
             check(models.any { it.name == singleModel && !it.multi }) {
                 "the server does not advertise single model $singleModel"
             }
-
-            val tiers = model.ui.value.capabilities?.qualityOptions.orEmpty()
-                .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
-                .map { it.id }
-            check(tiers.size >= 2) { "the server offers Android fewer than two quality tiers: $tiers" }
-            val (restartTier, openTier) = tiers.takeLast(2)
 
             onMain {
                 model.setModel(preset)

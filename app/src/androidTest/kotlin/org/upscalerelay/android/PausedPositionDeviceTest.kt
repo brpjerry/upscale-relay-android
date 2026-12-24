@@ -33,7 +33,7 @@ class PausedPositionDeviceTest {
     private val arguments get() = InstrumentationRegistry.getArguments()
     private val preferences by lazy { AppPreferencesStore(context) }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1 (an overloaded emulator took over two seconds to show the picture)
     @Test
     fun aPausedVideoIsStillThereAfterLeavingTheApp() {
         check(context.packageName.endsWith(".debug")) {
@@ -54,7 +54,7 @@ class PausedPositionDeviceTest {
                     model.setAutoPlayNext(false)
                     model.setSkipSeconds(DEFAULT_SKIP_SECONDS)
                     model.setModel("passthrough")
-                    model.setQualityTier(arguments.getString("auditTier") ?: "hevc-qp18")
+                    model.setQualityTier(relayTier())
                     model.connect()
                 }
                 await("connect", model, 30_000) { it.sessionState == SessionState.BROWSING && !it.busy }

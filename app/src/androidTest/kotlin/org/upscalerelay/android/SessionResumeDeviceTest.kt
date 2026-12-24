@@ -31,9 +31,10 @@ import java.net.URL
  * whoever runs it stops the proxy for longer than the server's heartbeat
  * window and then lets it go.
  *
- * `-e auditMediaPath <library file of 20+ minutes>`, `-e auditHost` and
- * `-e auditPort` naming the proxy, and `-e statusHost`/`-e statusPort` the
- * server itself (the proxy's host and 8590 by default).
+ * `-e auditMediaPath <library file of 20+ minutes>`, `-e auditHost`,
+ * `-e auditPort` when the server's own port is not 8590, and
+ * `-e stallProxyPort` for the proxy's port on the same host. Without the
+ * proxy the test is skipped.
  */
 @RunWith(AndroidJUnit4::class)
 class SessionResumeDeviceTest {
@@ -41,9 +42,10 @@ class SessionResumeDeviceTest {
     private val context get() = instrumentation.targetContext
     private val arguments get() = InstrumentationRegistry.getArguments()
 
-    // Bugs caught: 0, False positives: 1
+    // Bugs caught: 0, False positives: 2
     // (ActivityScenario.close() on a locked tablet: leaving the player recreates
-    // the Activity in portrait without setShowWhenLocked, and the scenario loses it.)
+    // the Activity in portrait without setShowWhenLocked, and the scenario loses it.
+    // A busy server without a GPU took over three minutes to fill the buffer.)
     @Test
     fun playbackRidesOutAControlDropoutOnTheSameSession() {
         check(context.packageName.endsWith(".debug")) {
@@ -52,20 +54,19 @@ class SessionResumeDeviceTest {
         val path = arguments.getString("auditMediaPath")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
         val host = requiredRelayHost()
-        val statusUrl = URL(
-            "http", arguments.getString("statusHost") ?: host,
-            arguments.getString("statusPort")?.toInt() ?: 8590, "/status",
-        ).toString()
+        val proxyPort = arguments.getString("stallProxyPort")
+        assumeTrue("pass -e stallProxyPort <the stall proxy's port on that host>", !proxyPort.isNullOrBlank())
+        val statusUrl = URL("http", host, arguments.getString("auditPort")?.toInt() ?: 8590, "/status").toString()
         launchOverKeyguard().use { scenario ->
             lateinit var model: RelayViewModel
             scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
             await("preferences", model) { it.preferencesLoaded }
             onMain {
                 model.setHost(host)
-                model.setPort(arguments.getString("auditPort") ?: "18590")
+                model.setPort(proxyPort!!)
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")
-                model.setQualityTier("hevc-qp18")
+                model.setQualityTier(relayTier())
                 model.setCacheMib(CACHE_DEFAULT_MIB)
                 model.connect()
             }
@@ -94,8 +95,9 @@ class SessionResumeDeviceTest {
             Log.i(TAG, "buffer target: opened=$opened applied=$applied")
             assertTrue("server applies $applied ms", applied!! > 10_000)
 
-            // Enough buffered to play through the dropout and its detection.
-            await("buffer for the dropout", model, 180_000) {
+            // Enough buffered to play through the dropout and its detection. A
+            // server without a GPU is not much faster than the playback.
+            await("buffer for the dropout", model, 480_000) {
                 it.transportStats.reportedBufferMillis >= MIN_BUFFER_FOR_DROPOUT_MILLIS
             }
             val startedAt = SystemClock.elapsedRealtime()

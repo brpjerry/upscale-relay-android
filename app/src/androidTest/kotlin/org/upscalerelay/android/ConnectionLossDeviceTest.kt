@@ -57,7 +57,7 @@ class ConnectionLossDeviceTest {
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
                     model.setModel("passthrough")
-                    model.setQualityTier("hevc-qp18")
+                    model.setQualityTier(relayTier())
                     model.connect()
                 }
                 await("connect", model, 30_000) { it.sessionState == SessionState.BROWSING && !it.busy }

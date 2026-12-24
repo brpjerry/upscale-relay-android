@@ -39,7 +39,7 @@ class CachedForwardSeekDeviceTest {
     private val arguments get() = InstrumentationRegistry.getArguments()
     private val preferences by lazy { AppPreferencesStore(context) }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1 (a busy server without a GPU took over a minute to fill the cache)
     @Test
     fun forwardSeekInsideCacheKeepsEpochAcrossPlayAndPauseAndFallsBackOutsideCache() {
         check(context.packageName.endsWith(".debug")) {
@@ -59,7 +59,7 @@ class CachedForwardSeekDeviceTest {
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
                     model.setModel("passthrough")
-                    model.setQualityTier("hevc-qp18")
+                    model.setQualityTier(relayTier())
                     model.connect()
                 }
                 await("connect", model, 30_000) { it.sessionState == SessionState.BROWSING && !it.busy }
@@ -75,8 +75,9 @@ class CachedForwardSeekDeviceTest {
                 awaitSettledNear(model, 5.0, tolerance = 10.0)
 
                 // Wait until mpv has at least 35 s cached ahead so two forward seeks
-                // clearly reside inside seekable-ranges.
-                await("35 s forward cache", model, 60_000) {
+                // clearly reside inside seekable-ranges. A server without a GPU is
+                // not much faster than the playback.
+                await("35 s forward cache", model, 240_000) {
                     check(it.error == null) { it.error.toString() }
                     it.mpvMetrics.cacheDurationMillis >= 35_000L
                 }
@@ -104,7 +105,7 @@ class CachedForwardSeekDeviceTest {
 
                 // Ensure enough forward cache is still buffered before pausing (pausing
                 // pauses the server pipeline too) so the 10 s paused seek stays in cache.
-                await("15 s forward cache before paused seek", model, 30_000) {
+                await("15 s forward cache before paused seek", model, 120_000) {
                     check(it.error == null) { it.error.toString() }
                     it.mpvMetrics.cacheDurationMillis >= 15_000L
                 }

@@ -7,13 +7,11 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.upscalerelay.client.PASSTHROUGH_MODEL
-import org.upscalerelay.client.RelaySessionController
 import org.upscalerelay.client.SessionState
 import org.upscalerelay.player.mpv.MpvPlaybackState
 import org.upscalerelay.protocol.LibraryNode
@@ -33,8 +31,10 @@ import kotlin.math.abs
  * every run. Needs the real relay: `-e auditMediaPath <library file of 7+
  * minutes>` with a next file in its folder, `-e model <an upscaling model the
  * server has>` when not 2x_AnimeJaNai_HD_V3_Compact, `-e auditHost`,
- * and `-e auditPort` when it is not 8590. Runs on passthrough except for
- * the model change, which plays the upscaling model for a few seconds. The
+ * and `-e auditPort` when it is not 8590. The quality changes need two levels
+ * the server can make, `-e auditTier` and `-e otherTier`. Runs on passthrough
+ * except for the model change, which plays the upscaling model for a few
+ * seconds and is skipped where the server does not list it. The
  * reconnect test switches Wi-Fi off and on again, so adb must be on USB.
  */
 @RunWith(AndroidJUnit4::class)
@@ -45,7 +45,7 @@ class SettingsRestartDeviceTest {
     private val preferences by lazy { AppPreferencesStore(context) }
 
     @Test
-    fun aQualityChosenWhileAFileOpensRestartsItOnceItPlays() = withPlayer(autoPlayNext = false) { model, path, tiers ->
+    fun aQualityChosenWhileAFileOpensRestartsItOnceItPlays() = withTwoTiers(autoPlayNext = false) { model, path, tiers ->
         val (openTier, chosenTier) = tiers
         onMain { model.setQualityTier(openTier) }
         saveResumePoint(model, path)
@@ -60,9 +60,14 @@ class SettingsRestartDeviceTest {
     }
 
     @Test
-    fun aModelChosenWhileAFileOpensSurvivesItsPublish() = withPlayer(autoPlayNext = false) { model, path, _ ->
+    fun aModelChosenWhileAFileOpensSurvivesItsPublish() = withPlayer(autoPlayNext = false) { model, path ->
         val chosen = arguments.getString("model") ?: "2x_AnimeJaNai_HD_V3_Compact"
         check(chosen != PASSTHROUGH_MODEL) { "-e model must name an upscaling model, not $chosen" }
+        assumeTrue(
+            "the server has no model $chosen: pass -e model <an upscaling model it has>",
+            model.ui.value.capabilities?.models.orEmpty().any { it.name == chosen },
+        )
+        onMain { model.setQualityTier(relayTier()) }
         saveResumePoint(model, path)
         val opened = openAndChange(model, path) { model.setModel(chosen) }
         // The open published passthrough, which it read; the choice made
@@ -78,7 +83,7 @@ class SettingsRestartDeviceTest {
     }
 
     @Test
-    fun aQualityChosenWhileAReconnectOpensRestartsItOnceItPlays() = withPlayer(autoPlayNext = false) { model, path, tiers ->
+    fun aQualityChosenWhileAReconnectOpensRestartsItOnceItPlays() = withTwoTiers(autoPlayNext = false) { model, path, tiers ->
         val (openTier, chosenTier) = tiers
         onMain { model.setQualityTier(openTier) }
         saveResumePoint(model, path)
@@ -118,11 +123,11 @@ class SettingsRestartDeviceTest {
 
     @Test
     fun aQualityChosenDuringAutoPlaysAdvanceRestartsTheNextFile() =
-        withPlayer(autoPlayNext = true) { model, path, tiers -> advanceAndChange(model, path, tiers, nextButton = false) }
+        withTwoTiers(autoPlayNext = true) { model, path, tiers -> advanceAndChange(model, path, tiers, nextButton = false) }
 
     @Test
     fun aQualityChosenAfterTheNextButtonRestartsTheNextFileFromItsStart() =
-        withPlayer(autoPlayNext = true) { model, path, tiers -> advanceAndChange(model, path, tiers, nextButton = true) }
+        withTwoTiers(autoPlayNext = true) { model, path, tiers -> advanceAndChange(model, path, tiers, nextButton = true) }
 
     /**
      * Plays [path] to its end (auto-play) or presses next past its last
@@ -255,10 +260,14 @@ class SettingsRestartDeviceTest {
         )
     }
 
-    private fun withPlayer(
-        autoPlayNext: Boolean,
-        body: (RelayViewModel, String, Pair<String, String>) -> Unit,
-    ) {
+    /** [withPlayer] for a test that changes the quality from the first of the two levels to the second. */
+    private fun withTwoTiers(autoPlayNext: Boolean, body: (RelayViewModel, String, Pair<String, String>) -> Unit) {
+        val tiers = requiredRelayTiers()
+        withPlayer(autoPlayNext) { model, path -> body(model, path, tiers) }
+    }
+
+    /** Connected and in the library. A connect replaces a tier the server does not offer, so set one after it. */
+    private fun withPlayer(autoPlayNext: Boolean, body: (RelayViewModel, String) -> Unit) {
         check(context.packageName.endsWith(".debug")) {
             "Build with -PcoinstallDebug=true before running the device tests"
         }
@@ -277,15 +286,7 @@ class SettingsRestartDeviceTest {
                 model.connect()
             }
             await("connect", model, 30_000) { it.sessionState == SessionState.BROWSING && !it.busy }
-            // Two tiers the server offers Android, set after the connect,
-            // which replaces a tier it does not offer.
-            val tiers = model.ui.value.capabilities?.qualityOptions.orEmpty()
-                .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
-                .map { it.id }
-            check(tiers.size >= 2) { "the server offers Android fewer than two quality tiers: $tiers" }
-            val (chosen, opened) = tiers.takeLast(2)
-            assertNotEquals(opened, chosen)
-            body(model, path!!, opened to chosen)
+            body(model, path!!)
         }
     }
 

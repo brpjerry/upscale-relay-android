@@ -75,7 +75,32 @@ adb shell "am instrument -w -e class org.upscalerelay.android.AuditPlaybackDevic
 
 A test that needs a real relay takes it as `-e auditHost <address>`, and
 `-e auditPort` when it is not 8590. There is no default: without an address
-the test is skipped.
+the test is skipped. `-e auditTier <level>` names the quality level it plays
+(`hevc-qp18`, or `hevc-qp4` for HDR, when absent). The server lists every
+level, also those it cannot make. A test that changes the quality needs a
+second one, `-e otherTier <level>`, and is skipped without both.
+
+A server without a GPU is enough for most of them, on `passthrough`. From a
+checkout of the server repo:
+
+```text
+relay-server --models-dir <an empty folder> --library <a folder with videos> \
+  --ep cpu --no-display-mapping --lossless-hevc-profile x265-ultrafast
+```
+
+`lossless-hevc` is the one level it can make: pass `-e auditTier lossless-hevc`
+and no `otherTier`. An emulator on the same computer needs three settings
+first. The server scales each video to the display, so a small one keeps it
+fast enough. Android's one-time message about full screen takes the keys that
+the tests press, until it is confirmed. And with mobile data on, nothing is
+lost when a test turns off Wi-Fi:
+
+```text
+adb shell "wm size 1280x800; wm density 160"
+adb shell svc data disable
+adb shell settings put secure immersive_mode_confirmations confirmed
+adb reboot
+```
 
 - `AuditFixesDeviceTest` and `AuditUiDeviceTest` (Compose) hold the
   regressions for the October 2026 audit fixes. Most run against
@@ -104,10 +129,11 @@ the test is skipped.
   --bind 0.0.0.0 18590:8590`; media stays direct on 8591), and the host stops
   it once the test logs `READY_FOR_DROPOUT` (tag `SessionResumeTest`):
   `systemctl --user kill -s USR1 relay-stall-proxy`, then `-s USR2` 45 s
-  later. Pass `-e auditHost <server> -e auditPort 18590`. On a locked tablet
-  every test that leaves the player ends with `ActivityScenario.close()`
-  failing ("Current state was null"): the portrait Activity it returns to is
-  not shown over the keyguard. Unlock the tablet first.
+  later. Pass `-e auditHost <server> -e stallProxyPort 18590`; without the
+  proxy's port the test is skipped. On a locked tablet every test that leaves
+  the player ends with `ActivityScenario.close()` failing ("Current state was
+  null"): the portrait Activity it returns to is not shown over the keyguard.
+  Unlock the tablet first.
 - The local-file tests need a 150 s clip in the debug app's files directory;
   without it they are skipped:
 
@@ -160,7 +186,8 @@ the test is skipped.
 - `SettingsRestartDeviceTest` needs the real relay and `-e auditMediaPath`
   with a library file of 7 minutes or more that has a next file in its
   folder, plus `-e model` when the server lacks
-  `2x_AnimeJaNai_HD_V3_Compact`. It changes the quality, then the model,
+  `2x_AnimeJaNai_HD_V3_Compact`; the model test is skipped where the server
+  does not list the model. It changes the quality, then the model,
   while a file opens from a saved resume point, and the quality while a
   reconnect opens (it switches Wi-Fi off and on, so adb must be on USB) and
   during an advance to the next file, by auto-play and by the next button.
@@ -201,13 +228,14 @@ the test is skipped.
   (a Dolby Vision 8.1 file) for the remapping test. It plays on
   `passthrough`, checks mpv's output options, the relay's layer in
   `dumpsys SurfaceFlinger` and `mIsHdrLayerPresent` in `dumpsys display`,
-  and counts drops. The fallback tests switch the battery saver on with
+  and counts drops, so leave out `-e sdrPath` on an emulator, which draws in
+  software. The fallback tests switch the battery saver on with
   `cmd battery unplug` and `cmd power set-mode 1`, and always switch it back
   off and reset the battery. What SurfaceFlinger and DisplayManager showed
   goes to `files/hdr-output-*.txt`. Whether subtitles match the interface's
   white is checked by eye only (docs/HDR_OUTPUT.md).
-- `Phase4PtsDeviceTest` is a manual diagnostic. It needs `-e phase4Uri` and
-  fails without it.
+- `Phase4PtsDeviceTest` is a manual diagnostic. It needs `-e phase4Uri` and is
+  skipped without it.
 
 ## Telemetry and logging
 
