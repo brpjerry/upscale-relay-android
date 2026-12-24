@@ -70,7 +70,7 @@ touched. Install both APKs and run them with `am instrument` rather than
 ```text
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb shell "am instrument -w -e auditHost '<address>' -e auditLocalFile audit-clip-150s.mp4 -e auditMediaPath '<library file>' org.upscalerelay.android.debug.test/androidx.test.runner.AndroidJUnitRunner"
+adb shell "am instrument -w -e class org.upscalerelay.android.AuditPlaybackDeviceTest -e auditHost '<address>' -e auditLocalFile audit-clip-150s.mp4 -e auditMediaPath '<library file>' org.upscalerelay.android.debug.test/androidx.test.runner.AndroidJUnitRunner"
 ```
 
 A test that needs a real relay takes it as `-e auditHost <address>`, and

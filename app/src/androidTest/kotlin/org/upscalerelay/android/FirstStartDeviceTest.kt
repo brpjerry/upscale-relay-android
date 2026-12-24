@@ -41,15 +41,16 @@ class FirstStartDeviceTest {
         }
         val preferences = AppPreferencesStore(context)
         val original = runBlocking { preferences.snapshot() }
-        runBlocking {
-            preferences.setHost("")
-            preferences.setLastDestination("")
-        }
         try {
+            runBlocking {
+                preferences.setHost("")
+                preferences.setLastDestination("")
+            }
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 lateinit var model: RelayViewModel
                 scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
                 compose.waitUntil(20_000) { model.ui.value.preferencesLoaded }
+                assertEquals(TabletDestination.SERVER, model.ui.value.destination)
                 compose.onNodeWithText("Enter the server's address").assertIsDisplayed()
                 compose.onNode(hostField).assert(markedWrong.not())
 

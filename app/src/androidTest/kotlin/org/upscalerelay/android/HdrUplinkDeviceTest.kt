@@ -196,8 +196,8 @@ class HdrUplinkDeviceTest {
         val host = requiredRelayHost()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val model = model(scenario)
-            prepare(model, host, tenBitVideo = true)
             try {
+                prepare(model, host, tenBitVideo = true)
                 play(model, file)
                 assertEquals("${file.name} under \"all\"", 10, model.ui.value.session?.downlinkBitDepth)
                 val sessionId = model.ui.value.session?.sessionId
