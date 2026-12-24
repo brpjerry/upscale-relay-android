@@ -75,7 +75,7 @@ class SettingsSavesTest {
     // Bugs caught: 0, False positives: 0
     @Test
     fun `text typed faster than it is saved is never put back`() = test {
-        val typed = "192.168.20.115"
+        val typed = "198.51.100.115"
         val preferences = AppPreferencesStore(FakeStore(delaysMillis = List(typed.length) { 5L }))
         val saves = SaveQueue(scope) { error, _ -> throw AssertionError(error) }
         var ui = RelayUiState().withStored(preferences.snapshot())

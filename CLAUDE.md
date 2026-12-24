@@ -87,6 +87,9 @@ is specific to this app.
   the one debug build can sit beside a signed release and leave its data
   alone. That is all the flag is for; it never licenses a second debug
   build.
+- **No address of a real server or device goes into this repo**, which is
+  public. The app has no default server, a device test takes its relay as
+  `-e auditHost`, and tests and docs use example addresses (192.0.2.x).
 - Disposable debug data here means settings, watch history and the library
   cache: clear them, mark files watched or change the host without asking, and
   never back them up first.

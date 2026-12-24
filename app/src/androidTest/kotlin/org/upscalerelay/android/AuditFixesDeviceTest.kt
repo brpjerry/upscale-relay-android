@@ -311,9 +311,8 @@ class AuditFixesDeviceTest {
     @Test
     fun openWhileTheLaunchConnectWaitsForTheNetworkKeepsThePlayer() {
         requireDebugPackage()
-        val arguments = InstrumentationRegistry.getArguments()
-        val host = arguments.getString("auditHost") ?: "192.168.0.115"
-        val port = arguments.getString("auditPort")?.toInt() ?: 8590
+        val host = requiredRelayHost()
+        val port = InstrumentationRegistry.getArguments().getString("auditPort")?.toInt() ?: 8590
         val original = runBlocking { preferences.snapshot() }
         runBlocking {
             preferences.setHost(host)

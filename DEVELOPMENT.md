@@ -70,8 +70,12 @@ touched. Install both APKs and run them with `am instrument` rather than
 ```text
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaPath '<library file>' org.upscalerelay.android.debug.test/androidx.test.runner.AndroidJUnitRunner"
+adb shell "am instrument -w -e class org.upscalerelay.android.AuditPlaybackDeviceTest -e auditHost '<address>' -e auditLocalFile audit-clip-150s.mp4 -e auditMediaPath '<library file>' org.upscalerelay.android.debug.test/androidx.test.runner.AndroidJUnitRunner"
 ```
+
+A test that needs a real relay takes it as `-e auditHost <address>`, and
+`-e auditPort` when it is not 8590. There is no default: without an address
+the test is skipped.
 
 - `AuditFixesDeviceTest` and `AuditUiDeviceTest` (Compose) hold the
   regressions for the October 2026 audit fixes. Most run against
@@ -85,9 +89,8 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
   bars hidden. They play the 150 s clip (below) through the original-file
   fallback and need no relay.
 - `openWhileTheLaunchConnectWaitsForTheNetworkKeepsThePlayer` uses the real
-  relay (`-e auditHost`/`-e auditPort`, default 192.168.0.115:8590). It
-  switches the tablet's Wi-Fi off for a few seconds so the launch connect
-  waits for the network, and always switches it back on.
+  relay. It switches the tablet's Wi-Fi off for a few seconds so the launch
+  connect waits for the network, and always switches it back on.
 - `ConnectionLossDeviceTest` also uses the real relay and `-e auditMediaPath`.
   It switches Wi-Fi off, so run it detached (`nohup am instrument ... >
   /data/local/tmp/out.txt &`) when adb is wireless, and expect the tablet

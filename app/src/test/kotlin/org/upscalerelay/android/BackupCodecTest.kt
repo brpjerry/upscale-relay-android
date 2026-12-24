@@ -23,7 +23,7 @@ class BackupCodecTest {
     }
 
     private val populated = AppPreferences(
-        host = "10.0.0.5",
+        host = "192.0.2.5",
         port = 9001,
         autoPlayNext = false,
         model = "2x_AnimeJaNai_HD_V3_Compact",
@@ -45,7 +45,7 @@ class BackupCodecTest {
         librarySort = "DATE",
         lastDestination = "LOCAL",
         lastLibraryPath = "Shows/Season 1",
-        recentServerKeys = listOf("server[id:relay-1]:Shows/a.mkv", "server[addr:10.0.0.5:9001]:Shows/b.mkv"),
+        recentServerKeys = listOf("server[id:relay-1]:Shows/a.mkv", "server[addr:192.0.2.5:9001]:Shows/b.mkv"),
         recentLocalUris = listOf("content://tree/doc/a.mkv"),
         recentLocalRootUris = listOf("content://tree/primary%3AMovies"),
         playbackPositions = linkedMapOf(
@@ -83,9 +83,13 @@ class BackupCodecTest {
         assertEquals(emptyList<String>(), imported.recentServerKeys)
     }
 
+    // Bugs caught: 1, False positives: 0
     @Test
-    fun `defaults round-trip unchanged`() {
-        assertEquals(AppPreferences(), roundTrip(AppPreferences(), populated))
+    fun `defaults round-trip unchanged, and no server does not replace the one here`() {
+        assertEquals(
+            AppPreferences(host = populated.host, port = populated.port),
+            roundTrip(AppPreferences(), populated),
+        )
     }
 
     @Test
@@ -104,11 +108,11 @@ class BackupCodecTest {
             {
               "format": "${BackupCodec.FORMAT}",
               "version": 1,
-              "connection": { "host": "192.168.1.9" }
+              "connection": { "host": "192.0.2.9" }
             }
         """.trimIndent()
         val result = BackupCodec.decode(partial, populated)
-        assertEquals("192.168.1.9", result.host)
+        assertEquals("192.0.2.9", result.host)
         // Untouched by the file, so the device's own values stand.
         assertEquals(populated.port, result.port)
         assertEquals(populated.playbackPositions, result.playbackPositions)

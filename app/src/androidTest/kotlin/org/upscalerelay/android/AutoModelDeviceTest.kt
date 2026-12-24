@@ -38,7 +38,7 @@ import java.net.URL
  *   clean session state and accurate `/status` `pipeline.auto` reporting.
  *
  * Needs `-e sdMediaPath`, `-e hdMediaPath`, `-e uhdMediaPath` (library paths),
- * and optionally `-e auditHost`, `-e auditPort`.
+ * `-e auditHost`, and `-e auditPort` when it is not 8590.
  */
 @RunWith(AndroidJUnit4::class)
 class AutoModelDeviceTest {
@@ -60,7 +60,7 @@ class AutoModelDeviceTest {
             "pass -e sdMediaPath, -e hdMediaPath, and -e uhdMediaPath <library files>",
             !sd.isNullOrBlank() && !hd.isNullOrBlank() && !uhd.isNullOrBlank(),
         )
-        val host = arguments.getString("auditHost") ?: "192.168.0.115"
+        val host = requiredRelayHost()
         val port = arguments.getString("auditPort") ?: "8590"
 
         // Simulate a fresh install with no saved model before launching the Activity.

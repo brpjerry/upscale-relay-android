@@ -29,8 +29,8 @@ import kotlin.math.abs
  *    preserving pause state.
  * 4. A forward seek past the cached tail also falls back to a relay seek.
  *
- * Pass `-e auditMediaPath <library file of 10+ minutes>`, and optionally
- * `-e auditHost` / `-e auditPort`.
+ * Pass `-e auditMediaPath <library file of 10+ minutes>`, `-e auditHost`, and
+ * `-e auditPort` when it is not 8590.
  */
 @RunWith(AndroidJUnit4::class)
 class CachedForwardSeekDeviceTest {
@@ -47,6 +47,7 @@ class CachedForwardSeekDeviceTest {
         }
         val path = arguments.getString("auditMediaPath")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
+        val host = requiredRelayHost()
         val original = runBlocking { preferences.snapshot() }
         try {
             launchOverKeyguard().use { scenario ->
@@ -54,7 +55,7 @@ class CachedForwardSeekDeviceTest {
                 scenario.onActivity { model = ViewModelProvider(it)[RelayViewModel::class.java] }
                 await("preferences", model) { it.preferencesLoaded }
                 onMain {
-                    model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                    model.setHost(host)
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
                     model.setModel("passthrough")

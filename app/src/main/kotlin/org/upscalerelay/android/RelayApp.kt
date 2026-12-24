@@ -896,15 +896,20 @@ private fun ServerAddressFields(
     state: RelayUiState,
     trailing: @Composable () -> Unit = {},
 ) {
+    // Empty is how a fresh install starts: a mistake only once it was typed in.
+    var hostEdited by rememberSaveable { mutableStateOf(false) }
     val hostMissing = state.host.isBlank()
     val portInvalid = state.port.toIntOrNull()?.takeIf { it in 1..65535 } == null
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         OutlinedTextField(
             value = state.host,
-            onValueChange = viewModel::setHost,
+            onValueChange = {
+                hostEdited = true
+                viewModel.setHost(it)
+            },
             label = { Text("Server host") },
             singleLine = true,
-            isError = hostMissing,
+            isError = hostMissing && hostEdited,
             supportingText = if (hostMissing) {
                 { Text("Enter the server's address") }
             } else {

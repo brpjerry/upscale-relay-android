@@ -42,7 +42,7 @@ import java.io.File
  * - a Dolby Vision source the server maps is remapped for each display.
  *
  * `-e hdrPath '<server file, HDR10>' -e sdrPath '<server file, SDR>'
- *  [-e mappedHdrPath '<Dolby Vision 8.1 server file>'] [-e auditHost 192.168.0.115]`
+ *  [-e mappedHdrPath '<Dolby Vision 8.1 server file>'] -e auditHost <address>`
  *
  * Each run writes what SurfaceFlinger and DisplayManager showed to
  * `files/hdr-output-<test>.txt` in the debug app.
@@ -275,6 +275,7 @@ class HdrOutputDeviceTest {
         check(context.packageName.endsWith(".debug")) {
             "Build with -PcoinstallDebug=true before running the device tests"
         }
+        val host = requiredRelayHost()
         // A sleeping tablet would keep the keyguard's portrait, and the
         // player would never get its landscape surface.
         shell("input keyevent KEYCODE_WAKEUP")
@@ -291,7 +292,7 @@ class HdrOutputDeviceTest {
                 }
                 await("preferences", model) { it.preferencesLoaded }
                 onMain {
-                    model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                    model.setHost(host)
                     model.setPort(arguments.getString("auditPort") ?: "8590")
                     model.setAutoPlayNext(false)
                     model.setModel("passthrough")

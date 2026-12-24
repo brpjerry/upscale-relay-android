@@ -41,6 +41,7 @@ class AuditPlaybackDeviceTest {
         val arguments = InstrumentationRegistry.getArguments()
         val filename = arguments.getString("auditLocalFile")
         assumeTrue("pass -e auditLocalFile <fixture in app files>", !filename.isNullOrBlank())
+        val host = requiredRelayHost()
         require(filename == File(filename!!).name)
         val file = File(instrumentation.targetContext.filesDir, filename)
         check(file.isFile)
@@ -48,12 +49,16 @@ class AuditPlaybackDeviceTest {
             val model = model(scenario)
             await("preferences", model) { it.preferencesLoaded }
             onMain {
-                model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                model.setHost(host)
+                model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")
                 model.setQualityTier("hevc-qp18")
-                model.openLocalDocument(Uri.fromFile(file).toString())
+                // An open would use the connection made at launch, to the server that was saved.
+                model.connect()
             }
+            await("connect", model) { it.sessionState == SessionState.BROWSING && !it.busy }
+            onMain { model.openLocalDocument(Uri.fromFile(file).toString()) }
             await("local relay", model, 90_000) {
                 it.playerState == MpvPlaybackState.PLAYING && it.mpvMetrics.positionSeconds > 1 && !it.busy
             }
@@ -84,11 +89,12 @@ class AuditPlaybackDeviceTest {
         val arguments = InstrumentationRegistry.getArguments()
         val path = arguments.getString("auditMediaPath")
         assumeTrue("pass -e auditMediaPath <server-library file>", !path.isNullOrBlank())
+        val host = requiredRelayHost()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             val model = model(scenario)
             await("preferences", model) { it.preferencesLoaded }
             onMain {
-                model.setHost(arguments.getString("auditHost") ?: "192.168.0.115")
+                model.setHost(host)
                 model.setPort(arguments.getString("auditPort") ?: "8590")
                 model.setAutoPlayNext(false)
                 model.setModel("passthrough")

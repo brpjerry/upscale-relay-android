@@ -9,9 +9,9 @@ import org.junit.Test
 class ServerHistoryKeyTest {
     @Test
     fun `a server id names the library wherever the server is reached`() {
-        assertEquals("id:relay-1", serverHistoryScope("relay-1", "192.168.0.10", 8590))
+        assertEquals("id:relay-1", serverHistoryScope("relay-1", "192.0.2.10", 8590))
         assertEquals(
-            serverHistoryScope("relay-1", "192.168.0.10", 8590),
+            serverHistoryScope("relay-1", "192.0.2.10", 8590),
             serverHistoryScope("relay-1", "tower.local", 9000),
         )
     }
