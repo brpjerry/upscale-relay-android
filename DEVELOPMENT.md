@@ -318,4 +318,4 @@ adb shell "am instrument -w -e auditLocalFile audit-clip-150s.mp4 -e auditMediaP
   pauses. The foreground service keeps a partial WakeLock and WifiLock for ten
   more minutes, so that coming back is quick — without them, standby Wi-Fi
   power-save kills the relay sockets within seconds of screen-off. After that
-  the tablet may sleep, and coming back reconnects.
+  the tablet may sleep. Coming back reconnects if the connection was lost.

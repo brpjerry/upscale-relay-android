@@ -323,8 +323,9 @@ is specific to this app.
   seeks the new stream; one that comes later still runs after publishing. Only
   between two files is it dropped.
 - **Nothing plays or loads out of sight.** `onStop` pauses (Picture-in-Picture
-  is in sight), media controls are ignored (`inSight`), and a reconnect waits
-  in `beginAutoResume` for the app to come back. A load without a Surface waits
+  is in sight), media controls are ignored (`inSight`), and `restartPlayback`
+  takes the old stream down at once but waits in `connectInSight` for the app
+  to come back before it opens the next. A load without a Surface waits
   out the player's connect window, fails and reconnects, which opened a new
   session on the server every 30 seconds. The Surface goes a moment before
   `onStop`, so what runs on its own meanwhile, like the drift watchdog, asks

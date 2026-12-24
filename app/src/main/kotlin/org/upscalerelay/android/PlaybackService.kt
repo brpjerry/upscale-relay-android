@@ -20,6 +20,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -109,13 +112,20 @@ class PlaybackService : Service() {
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).also { active ->
                 active.launch {
                     // StateFlow already conflates equal snapshots.
-                    PlaybackBridge.snapshot.collectLatest { current ->
+                    PlaybackBridge.snapshot.collect { current ->
                         if (!current.active) {
                             stopSelf()
                         } else {
                             getSystemService(NotificationManager::class.java)
                                 .notify(NOTIFICATION_ID, buildNotification(current))
-                            if (current.inSight) {
+                        }
+                    }
+                }
+                active.launch {
+                    // Only leaving and coming back count, not a new title or a pause.
+                    PlaybackBridge.snapshot.filter { it.active }.map { it.inSight }.distinctUntilChanged()
+                        .collectLatest { inSight ->
+                            if (inSight) {
                                 stayAwake(WAKE_LOCK_LIMIT_MILLIS)
                             } else {
                                 // Awake a little longer, to let go of the Wi-Fi too.
@@ -124,7 +134,6 @@ class PlaybackService : Service() {
                                 letSleep()
                             }
                         }
-                    }
                 }
             }
         }
@@ -175,8 +184,8 @@ class PlaybackService : Service() {
         // Safety bound so an orphaned lock cannot drain the battery for more
         // than one feature film; normal teardown releases far earlier.
         private const val WAKE_LOCK_LIMIT_MILLIS = 4L * 60 * 60 * 1000
-        // How long a paused video's connections are kept once the app is out of
-        // sight. After that the tablet may sleep; coming back reconnects.
+        // How long a paused video keeps the tablet awake after leaving. If it
+        // then sleeps and loses the connection, coming back makes it again.
         private const val AWAY_LIMIT_MILLIS = 10L * 60 * 1000
         const val ACTION_STOP = "org.upscalerelay.android.action.STOP_PLAYBACK"
 

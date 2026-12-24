@@ -53,6 +53,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import org.upscalerelay.client.ConnectedLibrary
 import org.upscalerelay.client.FailureDetail
 import org.upscalerelay.client.FailureKind
 import org.upscalerelay.client.MediaStalledException
@@ -355,11 +356,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
     private val bridgeControls = object : PlaybackBridge.Controls {
         override fun togglePlayPause() {
-            viewModelScope.launch(actionErrors) { togglePaused() }
+            viewModelScope.launch(actionErrors) { inSight { togglePaused() } }
         }
 
         override fun playbackSeekBy(seconds: Double) {
-            viewModelScope.launch(actionErrors) { runPlaybackCatching { seekRelative(seconds) } }
+            viewModelScope.launch(actionErrors) { inSight { runPlaybackCatching { seekRelative(seconds) } } }
         }
 
         override fun stopPlayback() {
@@ -2593,9 +2594,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             mutableUi.update {
                 it.copy(error = null, busy = false, reconnecting = ReconnectStatus("Reconnecting…"))
             }
-            // Out of sight the new stream would only wait for a Surface until
-            // the player's connect window ends, fail, and ask for the next.
-            inForeground.first { it }
             var lastError = failure.summary
             var tries = 0
             while (true) {
@@ -2725,7 +2723,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      * meanwhile. Shared by automatic resume, file advances and settings
      * restarts; it takes the published stream down (streamOpenedWith null)
      * and publishes the next with the settings it read, as every path that
-     * publishes a relay session must.
+     * publishes a relay session must. Out of sight it only takes the old one
+     * down; the next one waits for the app to come back.
      */
     private suspend fun restartPlayback(
         origin: PlaybackOrigin,
@@ -2734,16 +2733,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         cleanupFailure?.let { throw it }
         streamOpenedWith = null
-        awaitNetwork()
+        if (appInForeground) awaitNetwork()
         stopPlayerForDisposal(preserveTrackChoices)
         withContext(Dispatchers.IO) { disposeController() }
-        val state = mutableUi.value
+        val (next, connected, state) = connectInSight()
         val host = state.host.trim()
         val port = state.port.toIntOrNull() ?: 8590
-        val next = newController(host, port)
-        controller = next
-        collectController(next)
-        val connected = next.connect(state.display)
         val model = state.selectedModel.takeIf { selected ->
             connected.capabilities.models.any { it.name == selected }
         } ?: connected.capabilities.phaseOneModel
@@ -2759,7 +2754,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         adoptHistoryScope("$host:$port", serverHistoryScope(connected.capabilities.serverId, host, port))
-        confirmPriorRelease(next)
         val endpoint = when (origin) {
             is PlaybackOrigin.ServerFile -> next.preparePlayback(
                 path = origin.path,
@@ -2845,6 +2839,31 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }
         startStream(next, finalEndpoint)
         soughtSince?.let { seekTo(it) }
+    }
+
+    /**
+     * Connects for the session about to be opened, with the settings of that
+     * moment, once the app is in sight. Out of sight a new stream would only
+     * wait for a Surface until the player's connect window ends, fail, and
+     * ask for the next. If the app is left meanwhile, the connection is closed
+     * and made again later: it may not live as long as the user is away.
+     */
+    private suspend fun connectInSight(): Triple<RelaySessionController, ConnectedLibrary, RelayUiState> {
+        while (true) {
+            if (!appInForeground) {
+                AppLog.i(TAG, "the next stream waits for the app to come back")
+                inForeground.first { it }
+                awaitNetwork()
+            }
+            val state = mutableUi.value
+            val next = newController(state.host.trim(), state.port.toIntOrNull() ?: 8590)
+            controller = next
+            collectController(next)
+            val connected = next.connect(state.display)
+            confirmPriorRelease(next)
+            if (appInForeground) return Triple(next, connected, state)
+            withContext(Dispatchers.IO) { disposeController() }
+        }
     }
 
     /**

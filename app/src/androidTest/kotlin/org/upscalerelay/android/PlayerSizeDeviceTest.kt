@@ -67,7 +67,7 @@ class PlayerSizeDeviceTest {
 
         onMain { model.updateDisplaySize(display.width, display.height) }
         scenario.onActivity { it.moveTaskToBack(true) }
-        keepsPlaying(small, model, "growing out of sight")
+        keepsPlaying(small, model, "growing out of sight", inSight = false)
         comeBack()
         assertEquals(full.size(), playing(model, after = small).size())
     }
@@ -123,8 +123,12 @@ class PlayerSizeDeviceTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
     )
 
-    /** [session] goes on undisturbed for longer than the player waits before it restarts a stream. */
-    private fun keepsPlaying(session: SessionInfo, model: RelayViewModel, label: String) {
+    /**
+     * [session] goes on undisturbed for longer than the player waits before it restarts a stream: playing, or
+     * paused while the app is out of sight.
+     */
+    private fun keepsPlaying(session: SessionInfo, model: RelayViewModel, label: String, inSight: Boolean = true) {
+        val from = model.ui.value.mpvMetrics.positionSeconds
         val end = SystemClock.elapsedRealtime() + SETTLE_MILLIS
         while (SystemClock.elapsedRealtime() < end) {
             val state = model.ui.value
@@ -133,6 +137,9 @@ class PlayerSizeDeviceTest {
             assertNull(label, state.error)
             SystemClock.sleep(20)
         }
+        val played = model.ui.value.mpvMetrics.positionSeconds - from
+        assertEquals("$label: paused", !inSight, model.ui.value.paused)
+        assertEquals("$label: played $played s", inSight, played > 1)
     }
 
     private fun SessionInfo.size() = "${downlinkWidth}x$downlinkHeight"

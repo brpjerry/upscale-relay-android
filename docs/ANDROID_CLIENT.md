@@ -846,9 +846,11 @@ still need hands on the device.
   media/movie attributes; transient loss pauses and regains resume.
 - **No background playback.** Leaving the app or turning the screen off pauses,
   and nothing out of sight starts or loads a video: not a headset, the
-  notification (which then offers no play button; a tap opens the app), a
-  reconnect (it waits for the app to come back) or the drift watchdog. A load
-  without a Surface would only wait out the player's connect window. The
+  notification (which then offers no play button; a tap opens the app) or the
+  drift watchdog. A stream that fails is taken down at once, and the next one
+  is opened when the app is back: without a Surface it would only wait out the
+  player's connect window. Resuming the control connection of a session that
+  still exists goes on out of sight. The
   service keeps the process, and for ten minutes a partial WakeLock and a
   WifiLock, so that coming back to a paused video is quick (without them,
   Samsung's standby Wi-Fi power-save killed the relay sockets within ~30 s of
