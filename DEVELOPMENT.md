@@ -76,7 +76,8 @@ adb shell "am instrument -w -e class org.upscalerelay.android.AuditPlaybackDevic
 A test that needs a real relay takes it as `-e auditHost <address>`, and
 `-e auditPort` when it is not 8590. There is no default: without an address
 the test is skipped. `-e auditTier <level>` names the quality level it plays
-(`hevc-qp18`, or `hevc-qp4` for HDR, when absent). The server lists every
+(when absent `hevc-qp18`, or `hevc-qp4` for HDR; the model test in
+`SettingsRestartDeviceTest` keeps the app's own). The server lists every
 level, also those it cannot make. A test that changes the quality needs a
 second one, `-e otherTier <level>`, and is skipped without both.
 
@@ -162,7 +163,8 @@ adb reboot
   file of 20 minutes or more. It presses the skip buttons back to back and
   checks where playback lands.
 - `CachedForwardSeekDeviceTest` needs the real relay and `-e auditMediaPath`
-  with a file of 10 minutes or more. It waits for 35 s of forward cache, then
+  with a file of 10 minutes or more. It waits for 35 s of forward cache, which
+  the app's cache size has to hold (256 MiB does up to 60 Mbps), then
   verifies a playing forward seek inside cache (same epoch, remaining cache
   kept, audio in sync), a paused forward seek inside cache (same epoch, stays
   paused), a backward seek (new epoch, stays paused), and a far forward seek
