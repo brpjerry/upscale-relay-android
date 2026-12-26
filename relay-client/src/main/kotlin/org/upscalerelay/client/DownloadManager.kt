@@ -34,11 +34,10 @@ import java.util.concurrent.ConcurrentHashMap
 /** How often and how long the [DownloadManager] tries. */
 data class DownloadPace(
     val pollMillis: Long = 2_000,
-    /** Between tries at a server that does not answer; doubles up to [maxRetryMillis]. */
-    val retryMillis: Long = 2_000,
-    val maxRetryMillis: Long = 30_000,
-    /** [DownloadManager.run] ends once every server it needs was out of reach for this long. */
-    val giveUpMillis: Long = 10 * 60_000,
+    /** As long as a download only waits, each poll or try comes twice as late as the one before, up to this. */
+    val maxIdleMillis: Long = 30_000,
+    /** [DownloadManager.run] ends once no server it needs has taken a request for this long. */
+    val giveUpMillis: Long = 30 * 60_000,
 )
 
 /**
@@ -78,7 +77,7 @@ class DownloadManager(
     /** The work on each download, by its id. */
     private val followers = ConcurrentHashMap<String, Job>()
 
-    /** Servers that do not answer, and since when (nanoTime). */
+    /** Servers that do not answer, or take nothing right now, and since when (nanoTime). */
     private val outOfReach = ConcurrentHashMap<DownloadServer, Long>()
     private val wakeUps = MutableStateFlow(0)
 
@@ -162,7 +161,7 @@ class DownloadManager(
         return deleted
     }
 
-    /** Tries servers that did not answer again now, such as when one is known to be back. */
+    /** Asks again now instead of later, such as when a server is known to be back. */
     fun wake() {
         outOfReach.clear()
         wakeUps.update { it + 1 }
@@ -220,16 +219,21 @@ class DownloadManager(
 
     /** Sees one download through. */
     private suspend fun follow(id: String) {
-        var retryMillis = pace.retryMillis
+        var idleMillis = pace.pollMillis
         val speed = TransferSpeed()
         while (true) {
             val download = find(id)?.takeIf { it.isPending } ?: return
             val asked = System.nanoTime()
-            val waitFor: String = try {
-                if (step(download, speed)) return
-                retryMillis = pace.retryMillis
-                delay(pace.pollMillis - (System.nanoTime() - asked) / 1_000_000)
-                continue
+            val waitsFor: String? = try {
+                when (step(download, speed)) {
+                    Progress.ENDED -> return
+                    Progress.MOVES -> {
+                        idleMillis = pace.pollMillis
+                        delay(pace.pollMillis - (System.nanoTime() - asked) / 1_000_000)
+                        continue
+                    }
+                    Progress.WAITS -> null
+                }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: DownloadStorageException) {
@@ -242,29 +246,30 @@ class DownloadManager(
                 continue
             } catch (error: PairingRequiredException) {
                 return fail(id, "${error.message} Connect to it and pair this device, then try again.")
-            } catch (error: RelayServerException) {
-                if (error.code != "server_restart_required") return fail(id, error.serverMessage)
-                "The server has to be restarted."
-            } catch (error: RelayHttpStatusException) {
-                if (error.status < 500) {
-                    return fail(id, "The server does not take downloads (HTTP ${error.status}).")
-                }
-                "The server cannot answer right now."
+            } catch (error: DownloadRefusedException) {
+                if (!error.passes) return fail(id, error.message.orEmpty())
+                error.message
             } catch (error: IOException) {
                 "The server cannot be reached."
             } catch (error: RuntimeException) {
                 log("'${download.name}' failed: $error")
                 return fail(id, "The server's answer about this download could not be used.")
             }
-            outOfReach.putIfAbsent(download.server, System.nanoTime())
-            change(id, save = false) { it.copy(state = DownloadState.WAITING, secondsLeft = null, note = waitFor) }
-            withTimeoutOrNull(retryMillis) { wakeUps.drop(1).first() }
-            retryMillis = (retryMillis * 2).coerceAtMost(pace.maxRetryMillis)
+            if (waitsFor != null) {
+                outOfReach.putIfAbsent(download.server, System.nanoTime())
+                change(id, save = false) {
+                    it.copy(state = DownloadState.WAITING, secondsLeft = null, note = waitsFor)
+                }
+            }
+            withTimeoutOrNull(idleMillis) { wakeUps.drop(1).first() }
+            idleMillis = (idleMillis * 2).coerceAtMost(pace.maxIdleMillis)
         }
     }
 
-    /** Asks how the job is and fetches what there is of its file. True when the download needs nothing more. */
-    private suspend fun step(download: Download, speed: TransferSpeed): Boolean {
+    private enum class Progress { MOVES, WAITS, ENDED }
+
+    /** Asks how the job is and fetches what there is of its file. */
+    private suspend fun step(download: Download, speed: TransferSpeed): Progress {
         if (download.jobId == null) awaitTurn(download)
         val client = clientFor(download.server)
         val asked = System.nanoTime()
@@ -290,17 +295,17 @@ class DownloadManager(
             change(download.id) { it.copy(jobId = null) }
             fail(download.id, job.error ?: "The server could not make this video.")
             release(download.server, job.id)
-            return true
+            return Progress.ENDED
         }
         if (job.available == 0L) {
             show(download.id, job, 0, speed)
-            return false
+            return if (job.state == DownloadJobState.QUEUED) Progress.WAITS else Progress.MOVES
         }
-        val file = openPartial(download.id, known.name) ?: return true
+        val file = openPartial(download.id, known.name) ?: return Progress.ENDED
         val complete = file.use { fetch(client, download.id, job, it, speed, until = asked + pace.pollMillis * 1_000_000) }
-        if (!complete) return false
+        if (!complete) return Progress.MOVES
         finish(client, download, known.name, job)
-        return true
+        return Progress.ENDED
     }
 
     /** The server makes the files in the order they are asked for, and that is the order of the list. */
@@ -361,7 +366,7 @@ class DownloadManager(
             val began = System.nanoTime()
             val before = have
             val last = minOf(job.available, have + SLICE_BYTES) - 1
-            client.fetch(job.id, have, last) { bytes, count ->
+            val ended = client.fetchWhatComes(job.id, have, last) { bytes, count ->
                 file.write(have, ByteBuffer.wrap(bytes, 0, count))
                 have += count
                 val now = System.nanoTime()
@@ -371,22 +376,41 @@ class DownloadManager(
                 }
             }
             speed.add(have - before, System.nanoTime() - began)
-            if (have == before) break
-            if (System.nanoTime() >= until) break
+            if (ended || System.nanoTime() >= until) break
         }
         show(id, job, have, speed)
         if (job.state != DownloadJobState.READY || have != job.size) return false
-        val head = job.headSize ?: 0
-        if (head > 0) {
-            var at = 0L
-            client.fetch(job.id, 0, head - 1) { bytes, count ->
-                file.write(at, ByteBuffer.wrap(bytes, 0, count))
-                at += count
+        var head = 0L
+        while (head < (job.headSize ?: 0)) {
+            val ended = client.fetchWhatComes(job.id, head, job.headSize!! - 1) { bytes, count ->
+                file.write(head, ByteBuffer.wrap(bytes, 0, count))
+                head += count
             }
-            if (at != head) throw IOException("the start of the file ended early")
+            if (ended) return false
         }
         file.sync()
         return file.length == job.size
+    }
+
+    /**
+     * True when nothing more is to be had right now. A connection cut while
+     * the file comes is no failure: the server does it to a job it drops, and
+     * the next poll says what became of it.
+     */
+    private suspend fun DownloadClient.fetchWhatComes(
+        jobId: String,
+        first: Long,
+        last: Long,
+        onBytes: (ByteArray, Int) -> Unit,
+    ): Boolean = try {
+        fetch(jobId, first, last, onBytes) < last - first + 1
+    } catch (error: IOException) {
+        when (error) {
+            is DownloadStorageException, is UnknownDownloadException,
+            is PairingRequiredException, is DownloadRefusedException,
+            -> throw error
+            else -> true
+        }
     }
 
     private suspend fun finish(client: DownloadClient, download: Download, name: String, job: DownloadJob) {
@@ -397,7 +421,7 @@ class DownloadManager(
         val wanted = change(download.id) {
             it.copy(
                 state = DownloadState.DONE, file = saved.file, name = saved.name, partial = null, jobId = null,
-                progress = null, secondsLeft = null, note = null,
+                progress = null, secondsLeft = null, note = job.message,
             )
         }
         if (!wanted) storage.delete(saved.file)

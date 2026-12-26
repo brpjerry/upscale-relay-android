@@ -69,7 +69,7 @@ data class Download(
     /** 0..1 over making and fetching together. */
     val progress: Double? = null,
     val secondsLeft: Double? = null,
-    /** What it waits for, or what the server says it is doing. */
+    /** What it waits for, or what the server has to say about it; kept once it is done. */
     val note: String? = null,
 ) {
     /** Neither done nor given up. */
@@ -137,6 +137,7 @@ private fun Download.toJson(): JsonObject = buildJsonObject {
     height?.let { put("height", it) }
     color?.let { put("color", it.toJson()) }
     error?.let { put("error", it) }
+    note?.takeIf { state == DownloadState.DONE }?.let { put("note", it) }
 }
 
 private fun downloadFrom(json: JsonObject): Download {
@@ -166,6 +167,7 @@ private fun downloadFrom(json: JsonObject): Download {
         height = json["height"]?.jsonPrimitive?.intOrNull,
         color = VideoColor.fromJson(json["color"]),
         error = text("error"),
+        note = text("note"),
     )
 }
 

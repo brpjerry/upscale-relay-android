@@ -21,6 +21,12 @@ import java.util.concurrent.TimeUnit
 /** The server has no such job (any more): it was restarted, or gave the file up. */
 internal class UnknownDownloadException : IOException("The server does not know this download")
 
+/** The server said no, for a reason that ends the download or passes: its [status] tells which. */
+internal class DownloadRefusedException(val status: Int, message: String) : IOException(message) {
+    /** Too many downloads, a restart due, no space: the same request may succeed later. */
+    val passes: Boolean get() = status == 429 || status >= 500
+}
+
 /**
  * The download routes of one server. [credential] goes to exactly that host
  * and port, in the header: a redirect is an error, never followed.
@@ -33,15 +39,14 @@ internal class DownloadClient(
     /** Asks for a job, or for the one a request with the same `request_id` made before. */
     suspend fun post(request: JsonObject): DownloadJob = send(
         request("downloads").post(request.toString().toRequestBody(JSON)).build(),
-        "POST /downloads",
     ) { it.job() }
 
-    suspend fun job(id: String): DownloadJob = send(request("downloads", id).build(), "GET /downloads") { it.job() }
+    suspend fun job(id: String): DownloadJob = send(request("downloads", id).build()) { it.job() }
 
     /** Ends the job and deletes its file on the server, whether or not it still has them. */
     suspend fun delete(id: String) {
         try {
-            send(request("downloads", id).delete().build(), "DELETE /downloads") { }
+            send(request("downloads", id).delete().build()) { }
         } catch (_: UnknownDownloadException) {
         }
     }
@@ -52,7 +57,7 @@ internal class DownloadClient(
      */
     suspend fun fetch(id: String, first: Long, last: Long, onBytes: (ByteArray, Int) -> Unit): Long {
         val request = request("downloads", id, "file").header("Range", "bytes=$first-$last").build()
-        return send(request, "GET /downloads/file", nothingThere = 0L) { response ->
+        return send(request, nothingThere = 0L) { response ->
             val start = response.header("Content-Range")?.let(CONTENT_RANGE::find)?.groupValues?.get(1)?.toLongOrNull()
             require(response.code == 206 && start == first) { "The server sent another part of the file than was asked for." }
             val body = response.body.byteStream()
@@ -74,7 +79,6 @@ internal class DownloadClient(
     /** Runs [request] and [read]s its answer, until the caller is cancelled. */
     private suspend fun <T> send(
         request: Request,
-        what: String,
         nothingThere: T? = null,
         read: (Response) -> T,
     ): T = coroutineScope {
@@ -84,7 +88,7 @@ internal class DownloadClient(
                 when {
                     response.isSuccessful -> read(response)
                     response.code == 416 && nothingThere != null -> nothingThere
-                    else -> throw refusal(response, what)
+                    else -> throw refusal(response)
                 }
             }
         }
@@ -96,15 +100,17 @@ internal class DownloadClient(
         }
     }
 
-    private fun refusal(response: Response, what: String): IOException {
+    private fun refusal(response: Response): IOException {
         val body = runCatching { Json.parseToJsonElement(response.peekBody(MAX_ERROR_BYTES).string()).jsonObject }.getOrNull()
         fun text(name: String) = (body?.get(name) as? JsonPrimitive)?.contentOrNull
         val code = text("error")
         return when {
             code == PairingRequiredException.CODE -> PairingRequiredException(text("message").orEmpty())
             response.code == 404 && response.request.method != "POST" -> UnknownDownloadException()
-            code != null -> RelayServerException(code, text("message")?.ifBlank { null } ?: code)
-            else -> RelayHttpStatusException(what, response.code)
+            else -> DownloadRefusedException(
+                response.code,
+                text("message")?.ifBlank { null } ?: "The server refused the download (HTTP ${response.code}).",
+            )
         }
     }
 

@@ -252,6 +252,46 @@ class DownloadManagerTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `a server that takes nothing right now is asked again quietly`() = test {
+        for ((status, code) in listOf(503 to "downloads_unavailable", 429 to "too_many_downloads")) {
+            server.posts.clear()
+            server.refusal = status to """{"error":"$code","message":"Not right now."}"""
+            val manager = manager()
+            manager.want("$code.mkv")
+            manager.start()
+            await("it asks again") { server.posts.size >= 2 }
+            assertEquals("the same request", 1, server.posts.map { it.requestId }.toSet().size)
+            assertEquals(DownloadState.WAITING, manager.downloads.value.last().state)
+            assertEquals("with the server's reason", "Not right now.", manager.downloads.value.last().note)
+
+            server.refusal = null
+            server.awaitJob("$code.mkv").finish(FakeVideo(size = 1_000, head = 10))
+            manager.await { it.path == "$code.mkv" && it.state == DownloadState.DONE }
+        }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a transfer cut off halfway goes on, and what the server says stays with the file`() = test {
+        val video = FakeVideo(size = 600_000, head = 40_000)
+        val manager = manager()
+        manager.want("One.mkv")
+        val run = manager.start()
+        val job = server.awaitJob("One.mkv")
+        server.cuts = 3
+        job.message = "One subtitle track was left out."
+        job.finish(video)
+        val done = manager.await { it.state == DownloadState.DONE }
+        assertArrayEquals(video.bytes, File(done.file!!).readBytes())
+        assertEquals("it never looked out of reach", 1, server.posts.size)
+        run.join()
+        val next = manager()
+        next.load()
+        assertEquals("One subtitle track was left out.", next.only().note)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `the server is asked in the order of the list`() = test {
         val manager = manager()
         val paths = (1..6).map { "Episode $it.mkv" }
@@ -277,7 +317,7 @@ class DownloadManagerTest {
         manager.await { it.state == DownloadState.DONE }
     }
 
-    // Bugs caught: 0, False positives: 0
+    // Bugs caught: 0, False positives: 1
     @Test
     fun `a credential goes to its own server only, and nowhere else`() = test {
         FakeServer().use { other ->
@@ -290,7 +330,7 @@ class DownloadManagerTest {
             val video = FakeVideo(size = 1_000, head = 10)
             server.awaitJob("One.mkv").finish(video)
             other.awaitJob("Two.mkv").finish(video)
-            await("both are done") { manager.downloads.value.all { it.state == DownloadState.DONE } }
+            await("both are done") { server.deleted.size == 1 && other.deleted.size == 1 }
             assertEquals(setOf<String?>(null), other.authorization.toSet())
 
             // Nor does a redirect take it along.
@@ -347,7 +387,7 @@ class DownloadManagerTest {
         listFile = DownloadListFile(listFile),
         storage = storage,
         credentialFor = { host, port -> credentials[port].takeIf { host == HOST } },
-        pace = DownloadPace(pollMillis = 20, retryMillis = 20, maxRetryMillis = 40, giveUpMillis = 400),
+        pace = DownloadPace(pollMillis = 20, maxIdleMillis = 40, giveUpMillis = 400),
     )
 
     private suspend fun DownloadManager.want(path: String, port: Int = server.port): Boolean = add(
@@ -409,6 +449,7 @@ class DownloadManagerTest {
             @Volatile var progress = 0.0
             @Volatile var head = 0
             @Volatile var error: String? = null
+            @Volatile var message: String? = null
 
             fun grow(video: FakeVideo, to: Int) {
                 bytes = video.growing.copyOf(to)
@@ -438,6 +479,7 @@ class DownloadManagerTest {
                 put("size", if (state == "ready") bytes.size else null)
                 put("head_size", if (state == "ready") head else null)
                 put("error", error)
+                put("message", message)
             }.toString()
         }
 
@@ -454,6 +496,9 @@ class DownloadManagerTest {
         @Volatile var requires: String? = null
         @Volatile var redirectTo: Int? = null
         @Volatile var refusal: Pair<Int, String>? = null
+
+        /** How many of the next file requests to cut off halfway. */
+        @Volatile var cuts = 0
         private val http = HttpServer.create(InetSocketAddress(HOST, 0), 0).apply {
             executor = threads
             createContext("/") { exchange -> exchange.use { if (!away) answer(it) } }
@@ -520,7 +565,9 @@ class DownloadManagerTest {
             val end = minOf(last, bytes.size - 1L)
             exchange.responseHeaders.add("Content-Range", "bytes $first-$end/${if (ready) bytes.size else "*"}")
             exchange.sendResponseHeaders(206, end - first + 1)
-            exchange.responseBody.write(bytes, first.toInt(), (end - first + 1).toInt())
+            val length = (end - first + 1).toInt()
+            if (cuts-- > 0) return exchange.responseBody.write(bytes, first.toInt(), length / 2)
+            exchange.responseBody.write(bytes, first.toInt(), length)
         }
 
         private fun HttpExchange.reply(status: Int, text: String) {
