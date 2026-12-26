@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlin.math.roundToInt
 
 private val Context.phaseThreeDataStore by preferencesDataStore(
     name = "phase_three",
@@ -75,6 +76,9 @@ data class AppPreferences(
     val playbackPositions: Map<String, PlaybackProgress> = emptyMap(),
     val playbackHistoryLimit: Int = MAX_POSITIONS,
     val skipSeconds: Int = DEFAULT_SKIP_SECONDS,
+    // The picked folder's Uri; empty for the app's own. Not in a backup: the
+    // access it stands for was given to this app on this device.
+    val downloadsFolder: String = "",
 )
 
 /**
@@ -122,6 +126,7 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
         set(Keys.PLAYBACK_HISTORY_LIMIT, value.coerceIn(1, MAX_POSITIONS_LIMIT))
     suspend fun setSkipSeconds(value: Int) =
         set(Keys.SKIP_SECONDS, value.coerceIn(1, MAX_SKIP_SECONDS))
+    suspend fun setDownloadsFolder(value: String) = set(Keys.DOWNLOADS_FOLDER, value)
     suspend fun setLastDestination(value: String) = set(Keys.LAST_DESTINATION, value)
     suspend fun setLastLibraryPath(value: String) = set(Keys.LAST_LIBRARY_PATH, value)
 
@@ -161,6 +166,7 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
                 value.playbackHistoryLimit.coerceIn(1, MAX_POSITIONS_LIMIT)
             preferences[Keys.SKIP_SECONDS] =
                 value.skipSeconds.coerceIn(1, MAX_SKIP_SECONDS)
+            preferences[Keys.DOWNLOADS_FOLDER] = value.downloadsFolder
             preferences[Keys.RECENTS] =
                 value.recentServerKeys.filter(::isServerHistoryKey).take(MAX_RECENTS).joinToString("\n")
             preferences[Keys.LOCAL_RECENTS] =
@@ -290,6 +296,7 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
         playbackHistoryLimit = historyLimit(preferences),
         skipSeconds = (preferences[Keys.SKIP_SECONDS] ?: DEFAULT_SKIP_SECONDS)
             .coerceIn(1, MAX_SKIP_SECONDS),
+        downloadsFolder = preferences[Keys.DOWNLOADS_FOLDER].orEmpty(),
     )
 
     private object Keys {
@@ -323,6 +330,7 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
         val PLAYBACK_POSITIONS = stringPreferencesKey("playback_positions")
         val PLAYBACK_HISTORY_LIMIT = intPreferencesKey("playback_history_limit")
         val SKIP_SECONDS = intPreferencesKey("skip_seconds")
+        val DOWNLOADS_FOLDER = stringPreferencesKey("downloads_folder")
     }
 }
 
@@ -397,6 +405,10 @@ internal fun isServerHistoryKey(key: String): Boolean = key.startsWith("server["
 
 /** "server:<path>", from before history was scoped by server. */
 internal fun isUnscopedServerKey(key: String): Boolean = key.startsWith("server:")
+
+/** Whether this reads as watched to the end: anything the UI would round to 100% does. */
+internal val PlaybackProgress?.isWatched: Boolean
+    get() = this != null && durationSeconds > 0 && (positionSeconds / durationSeconds * 100).roundToInt() >= 100
 
 internal const val MAX_RECENTS = 20
 
