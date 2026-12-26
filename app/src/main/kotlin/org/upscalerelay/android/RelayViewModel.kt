@@ -737,10 +737,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         restartIfPlayerGrew()
     }
 
-    /** The size of the whole display, as the player has it in full screen: in landscape. */
+    /** The size of the whole display, as it is held now. */
     fun updateFullScreenSize(width: Int, height: Int) {
-        if (width <= 0 || height <= 0) return
-        mutableUi.update { it.copy(fullScreen = DisplaySize(maxOf(width, height), minOf(width, height))) }
+        val size = fullScreenSize(width, height) ?: return
+        mutableUi.update { it.copy(fullScreen = size) }
     }
 
     fun updatePlayerWindow(value: PlayerWindow) {
@@ -4311,7 +4311,7 @@ data class RelayUiState(
     /** The size the server makes the video for: the window's, or the last one before Picture-in-Picture. */
     val display: DisplaySize = DisplaySize(2960, 1848),
     val playerWindow: PlayerWindow = PlayerWindow.FULL_SCREEN,
-    /** What [display] is in full screen; null until the Activity has said. */
+    /** What [display] is in full screen; null until the Activity has said, which it does before it shows anything. */
     val fullScreen: DisplaySize? = null,
     val busy: Boolean = false,
     val error: String? = null,

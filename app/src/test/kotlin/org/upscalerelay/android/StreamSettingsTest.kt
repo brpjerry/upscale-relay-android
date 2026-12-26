@@ -2,6 +2,8 @@ package org.upscalerelay.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.upscalerelay.client.PASSTHROUGH_MODEL
@@ -137,5 +139,14 @@ class StreamSettingsTest {
         assertEquals(TargetScreen(screen, DisplayTarget("pq", 540.0)), now.downloadScreen(sdkInt = 36))
         assertEquals("the setting does count", DisplayTarget.SDR, now.copy(hdrOutput = false).downloadScreen(36).target)
         assertEquals("nor can Android 12 show it", DisplayTarget.SDR, now.downloadScreen(sdkInt = 32).target)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a download asked for before any player was laid out is made for the screen, never for a guess`() {
+        val fresh = RelayUiState(fullScreen = fullScreenSize(1080, 2340))
+        assertEquals(DisplaySize(2340, 1080), fresh.downloadScreen(sdkInt = 36).size)
+        assertNull("no screen", fullScreenSize(0, 0))
+        assertThrows(IllegalStateException::class.java) { RelayUiState().downloadScreen(sdkInt = 36) }
     }
 }
