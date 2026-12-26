@@ -13,7 +13,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
@@ -36,6 +35,8 @@ data class DownloadPace(
     val pollMillis: Long = 2_000,
     /** As long as a download only waits, each poll or try comes twice as late as the one before, up to this. */
     val maxIdleMillis: Long = 30_000,
+    /** The same for one in the queue of a server that answers: what is before it can end any time. */
+    val maxQueuedMillis: Long = 5_000,
     /** [DownloadManager.run] ends once no server it needs has taken a request for this long. */
     val giveUpMillis: Long = 30 * 60_000,
 )
@@ -165,6 +166,7 @@ class DownloadManager(
         // A full disk took no list before the file was gone.
         if (saveFailed) save()
         gone.jobId?.let { release(gone.server, it) }
+        lookAgain() // It may be the next one's turn.
         return deleted
     }
 
@@ -213,7 +215,10 @@ class DownloadManager(
             }
             for (download in pending) {
                 if (followers[download.id]?.isActive != true) {
-                    followers[download.id] = launch { follow(download.id) }
+                    followers[download.id] = launch {
+                        follow(download.id)
+                        lookAgain() // It may be the next one's turn.
+                    }
                 }
             }
             val ids = pending.map { it.id }
@@ -237,6 +242,7 @@ class DownloadManager(
         while (true) {
             val download = find(id)?.takeIf { it.isPending } ?: return
             val asked = System.nanoTime()
+            val wakeUp = wakeUps.value
             val waitsFor: String? = try {
                 when (step(download, transfer)) {
                     Progress.ENDED -> return
@@ -245,7 +251,11 @@ class DownloadManager(
                         delay(pace.pollMillis - (System.nanoTime() - asked) / 1_000_000)
                         continue
                     }
-                    Progress.WAITS -> null
+                    Progress.WAITS -> {
+                        // A new job, though this may have waited long for the server or in its queue before.
+                        if (download.jobId == null) idleMillis = pace.pollMillis
+                        null
+                    }
                 }
             } catch (error: CancellationException) {
                 throw error
@@ -276,8 +286,10 @@ class DownloadManager(
                     it.copy(state = DownloadState.WAITING, secondsLeft = null, note = waitsFor)
                 }
             }
-            withTimeoutOrNull(idleMillis) { wakeUps.drop(1).first() }
-            idleMillis = (idleMillis * 2).coerceAtMost(pace.maxIdleMillis)
+            val longest = if (waitsFor == null) pace.maxQueuedMillis else pace.maxIdleMillis
+            idleMillis = idleMillis.coerceAtMost(longest)
+            val woken = withTimeoutOrNull(idleMillis) { wakeUps.first { it != wakeUp } } != null
+            idleMillis = if (woken) pace.pollMillis else idleMillis * 2
         }
     }
 

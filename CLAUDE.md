@@ -351,6 +351,9 @@ is specific to this app.
     keep the partial file and the job, except a file too large for its folder.
   - Locks are held only while a file comes (`Download.isMoving`). Waiting for
     a server must not keep the device awake.
+    A queued job is looked at every five seconds at the latest, and at once
+    when a download before it ends (`lookAgain`): the server starts the next one
+    without telling anybody.
     `wake` also restarts the time after which a silent server is given up;
     the service's alarm therefore uses `lookAgain`.
   - A picked folder needs `rw`, a seekable descriptor, renaming and deleting

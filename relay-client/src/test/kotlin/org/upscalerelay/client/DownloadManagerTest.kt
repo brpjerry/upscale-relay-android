@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -370,6 +372,49 @@ class DownloadManagerTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `a download notices at once that its turn has come, however the one before it ended`() = test {
+        listOf<Pair<String, suspend (DownloadManager, FakeServer.FakeJob) -> Unit>>(
+            "done" to { _, first -> first.finish(FakeVideo(size = 1_000, head = 10)) },
+            "failed" to { _, first -> first.fail("No such codec.") },
+            "cancelled" to { manager, _ -> manager.remove(manager.downloads.value.first().id) },
+        ).map { (how, end) ->
+            async(Dispatchers.Default) {
+                FakeServer().use { server ->
+                    val manager = patientManager(how)
+                    manager.want("One.mkv", server.port)
+                    manager.want("Two.mkv", server.port)
+                    manager.start()
+                    val first = server.awaitJob("One.mkv")
+                    first.grow(FakeVideo(size = 1_000, head = 10), 500)
+                    val second = server.awaitJob("Two.mkv")
+                    await("the second waits long between two looks") { second.looks >= LOOKS_TO_PATIENCE }
+
+                    second.grow(FakeVideo(size = 1_000, head = 10), 500)
+                    end(manager, first)
+                    withTimeout(SOON_MILLIS) {
+                        manager.downloads.first { list -> list.any { it.path == "Two.mkv" && it.state == DownloadState.DOWNLOADING } }
+                    }
+                }
+            }
+        }.awaitAll()
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a job asked for again after the server's restart is looked at as often as a new one`() = test {
+        val manager = patientManager("restart")
+        manager.want("One.mkv")
+        manager.start()
+        val before = server.awaitJob("One.mkv")
+        await("it waits long between two looks") { before.looks >= LOOKS_TO_PATIENCE }
+
+        server.restart()
+        server.awaitJob("One.mkv").grow(FakeVideo(size = 1_000, head = 10), 500)
+        withTimeout(SOON_MILLIS) { manager.downloads.first { it.single().state == DownloadState.DOWNLOADING } }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `a server that stays away ends the work, not the download`() = test {
         server.away = true
         val manager = manager()
@@ -476,7 +521,15 @@ class DownloadManagerTest {
         listFile = DownloadListFile(listFile),
         storage = storage,
         credentialFor = { host, port -> credentials[port].takeIf { host == HOST } },
-        pace = DownloadPace(pollMillis = 20, maxIdleMillis = 40, giveUpMillis = 400),
+        pace = DownloadPace(pollMillis = 20, maxIdleMillis = 40, maxQueuedMillis = 40, giveUpMillis = 400),
+    )
+
+    /** With a list and a folder of its own, and pauses that double without end. */
+    private fun patientManager(name: String) = DownloadManager(
+        listFile = DownloadListFile(File(temporary.root, "$name.json")),
+        storage = FileDownloadStorage { File(temporary.root, name) },
+        credentialFor = { _, _ -> null },
+        pace = DownloadPace(pollMillis = 20, maxIdleMillis = 60_000, maxQueuedMillis = 60_000, giveUpMillis = 60_000),
     )
 
     private suspend fun DownloadManager.want(
@@ -547,6 +600,7 @@ class DownloadManagerTest {
             @Volatile var head = 0
             @Volatile var error: String? = null
             @Volatile var message: String? = null
+            @Volatile var looks = 0
 
             fun grow(video: FakeVideo, to: Int) {
                 bytes = video.growing.copyOf(to)
@@ -634,7 +688,7 @@ class DownloadManagerTest {
                     val job = jobs[parts[1]]
                     when {
                         job == null -> exchange.reply(404, """{"error":"unknown_download","message":"Unknown."}""")
-                        parts.size == 2 -> exchange.reply(200, job.toJson())
+                        parts.size == 2 -> exchange.reply(200, job.also { it.looks++ }.toJson())
                         else -> file(exchange, job)
                     }
                 }
@@ -682,5 +736,9 @@ class DownloadManagerTest {
     private companion object {
         const val HOST = "127.0.0.1"
         const val TIMEOUT_MILLIS = 10_000L
+
+        /** After this many looks, each after twice the pause before, the next one is 2.5 seconds away. */
+        const val LOOKS_TO_PATIENCE = 7
+        const val SOON_MILLIS = 2_000L
     }
 }
