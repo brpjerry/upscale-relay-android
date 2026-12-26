@@ -130,7 +130,7 @@ class AppPreferencesStore internal constructor(private val dataStore: DataStore<
     suspend fun setLastDestination(value: String) = set(Keys.LAST_DESTINATION, value)
     suspend fun setLastLibraryPath(value: String) = set(Keys.LAST_LIBRARY_PATH, value)
 
-    /** One-shot read for the backup export. */
+    /** What is saved now. */
     suspend fun snapshot(): AppPreferences = values.first()
 
     /**

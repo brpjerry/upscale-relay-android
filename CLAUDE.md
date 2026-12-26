@@ -274,7 +274,8 @@ is specific to this app.
   hand-over to the original). A relay seek reloads the stream, and from the
   reload until the new epoch plays mpv's reported position is the stale old
   one and then zero. Reading it turned a second "back 1:25" into a jump to
-  0:00. Only end-of-file checks want mpv's real position.
+  0:00. Only end-of-file checks of a relay stream want mpv's real position
+  (`endPositionSeconds`).
 - **Forward seeks inside mpv's demuxer cache keep the current relay epoch.**
   When a seek target lies strictly ahead of playback inside mpv's reported
   `demuxer-cache-state` `seekable-ranges` (and neither `allowCache = false`

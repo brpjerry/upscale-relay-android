@@ -118,8 +118,6 @@ class FileDownloadStorage(private val folder: () -> File) : DownloadStorage {
         }
     }
 
-    /** One at a time: moving a file looks for one in its way first, and another may come in between. */
-    @Synchronized
     override fun finish(file: String, name: String): SavedDownload = saving {
         val from = File(file)
         numberedNames(name).firstNotNullOf { free ->

@@ -74,7 +74,7 @@ internal class DocumentDownloadStorage(
         val free = numberedNames(name).first { it.lowercase() !in taken }
         // A provider that renames never replaces another file.
         val renamed = DocumentsContract.renameDocument(resolver, uri, free) ?: throw DownloadStorageException(NOT_IN_PLACE)
-        SavedDownload(renamed.toString(), runCatching { text(renamed, Document.COLUMN_DISPLAY_NAME) }.getOrNull() ?: free)
+        SavedDownload(renamed.toString(), text(renamed, Document.COLUMN_DISPLAY_NAME) ?: free)
     }
 
     override fun exists(file: String): Boolean {

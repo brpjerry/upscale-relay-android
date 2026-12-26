@@ -177,7 +177,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         application.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     // The cold-start connect that runs behind the cached listing. Like the
-    // connect that follows leaving the player (closingJob), nothing shows
+    // connect that follows leaving the player (quietConnectJob), nothing shows
     // while it runs; an action that needs the server waits for both in
     // connectionForAction.
     private var backgroundConnectJob: Job? = null
@@ -418,7 +418,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         restartJob?.isActive == true || autoAdvanceJob?.isActive == true
                     val duration = mutableUi.value.session?.durationSeconds
                         ?: mutableUi.value.mpvMetrics.durationSeconds
-                    val position = mutableUi.value.mpvMetrics.positionSeconds
+                    val position = mutableUi.value.endPositionSeconds()
                     val atEnd = duration > 0 && position >= duration - RESUME_END_WINDOW_SECONDS
                     // Leaving the player stops mpv too; that is never the
                     // file reaching its end.
@@ -1787,7 +1787,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (mutableUi.value.busy) return
         playbackRequests += 1
         openingJob = viewModelScope.launch(actionErrors) {
-            mutableUi.update { it.copy(busy = true, error = null, paused = false) }
+            mutableUi.update { it.copy(busy = true, error = null, paused = false, playingDownload = null) }
             val currentController = connectionForAction()
             if (currentController == null || mutableUi.value.capabilities == null) {
                 mutableUi.value = mutableUi.value.copy(
@@ -2232,11 +2232,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun seekTo(seconds: Double, allowCache: Boolean = true) {
         if (!seconds.isFinite() || mutableUi.value.busy || closingJob?.isActive == true) return
         val prior = seekJob
-        if (mutableUi.value.playingDownload != null && prior?.isActive == true) {
-            // It is being loaded again (reloadDownload), and starts where this says.
-            mutableUi.update { it.copy(seekPreviewSeconds = null, seekTargetSeconds = startTarget(seconds.coerceAtLeast(0.0))) }
-            return
-        }
         seekJob = viewModelScope.launch(actionErrors) {
             prior?.cancelAndJoin()
             if (!playback.ready) {
@@ -3103,7 +3098,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         // surfaces as END_FILE, and that is the reconnect path's business.
         val duration = state.session?.durationSeconds ?: state.mpvMetrics.durationSeconds
         if (duration <= 0 ||
-            state.mpvMetrics.positionSeconds < duration - AUTO_ADVANCE_END_WINDOW_SECONDS
+            state.endPositionSeconds() < duration - AUTO_ADVANCE_END_WINDOW_SECONDS
         ) {
             return
         }
@@ -3501,7 +3496,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             mutableUi.update { it.copy(seekTargetSeconds = startTarget(position)) }
             playerEngine.prepareReload()
             playerEngine.awaitIdle()
-            playerEngine.loadDirect(bridge.url, playback.nextStart(position), output)
+            playerEngine.loadDirect(bridge.url, position, output)
         }
     }
 
@@ -3638,10 +3633,6 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             if (tree != null) {
                 val resolver = getApplication<Application>().contentResolver
                 val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                // Local may read the same folder already, and earlier downloads may be in it.
-                val before = resolver.persistedUriPermissions.find { it.uri == tree }
-                val added = (if (before?.isReadPermission == true) 0 else Intent.FLAG_GRANT_READ_URI_PERMISSION) or
-                    (if (before?.isWritePermission == true) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 runPlaybackCatching {
                     withContext(Dispatchers.IO) {
                         resolver.takePersistableUriPermission(tree, access)
@@ -3649,19 +3640,14 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.onFailure { error ->
                     AppLog.w(TAG, "the picked downloads folder cannot be used: ${error.cause ?: error}")
-                    if (added != 0) runPlaybackCatching { resolver.releasePersistableUriPermission(tree, added) }
                     val reason = (error as? DownloadStorageException)?.message ?: "Android gave no access to it."
                     mutableUi.update { it.copy(error = "That folder cannot be used for downloads. $reason") }
                     return@launch
                 }
             }
             val value = tree?.toString().orEmpty()
-            // Shown once it is saved: a new download goes where the store says.
-            runPlaybackCatching { saves.inOrder { preferences.setDownloadsFolder(value) } }
-                .onSuccess { mutableUi.update { it.copy(downloadsFolder = value) } }
-                .onFailure { error ->
-                    mutableUi.update { it.copy(error = "The downloads folder could not be saved: ${error.message}") }
-                }
+            mutableUi.update { it.copy(downloadsFolder = value) }
+            persist { preferences.setDownloadsFolder(value) }
         }
     }
 
@@ -4419,6 +4405,14 @@ data class RelayUiState(
  */
 internal fun RelayUiState.userPositionSeconds(): Double =
     seekTargetSeconds ?: mpvMetrics.positionSeconds
+
+/**
+ * Where a file was that just ended. A relay stream can end anywhere, so there
+ * only mpv's own position tells. A whole file ends right after a seek to its
+ * end, before mpv has reported a position there.
+ */
+internal fun RelayUiState.endPositionSeconds(): Double =
+    if (session == null) userPositionSeconds() else mpvMetrics.positionSeconds
 
 internal val RelayUiState.chapters: List<ChapterInfo>
     get() = session?.chapters ?: fileChapters

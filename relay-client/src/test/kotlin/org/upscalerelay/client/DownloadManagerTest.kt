@@ -66,8 +66,8 @@ class DownloadManagerTest {
 
         job.grow(video, 300_000)
         await("the first part arrives during the render") { partial("One.mkv").length() == 300_000L }
-        assertEquals(DownloadState.DOWNLOADING, manager.only().state)
-        assertEquals("fetched and made together", 300_000 / 700_000.0, manager.only().progress!!, 0.01)
+        val moving = manager.await { it.state == DownloadState.DOWNLOADING && (it.progress ?: 0.0) > 0.0 }
+        assertEquals("fetched and made together", 300_000 / 700_000.0, moving.progress!!, 0.01)
         job.grow(video, 650_000)
         await("and the next one") { partial("One.mkv").length() == 650_000L }
 
@@ -130,12 +130,8 @@ class DownloadManagerTest {
         val manager = manager()
         manager.want("One.mkv")
         manager.start()
-        server.awaitJob("One.mkv").run {
-            hdr = true
-            grow(FakeVideo(size = 400_000, head = 100), 250_000)
-        }
+        server.awaitJob("One.mkv").grow(FakeVideo(size = 400_000, head = 100), 250_000)
         await("the first part") { partial("One.mkv").length() == 250_000L }
-        assertEquals(true, manager.only().color?.isHdr)
 
         server.restart()
         val again = server.awaitJob("One.mkv")
@@ -143,7 +139,6 @@ class DownloadManagerTest {
         again.finish(video)
         val done = manager.await { it.state == DownloadState.DONE }
         assertArrayEquals(video.bytes, File(done.file!!).readBytes())
-        assertNull("nor what was known of them", done.color)
         assertEquals("one file, not two", listOf("One.mkv"), folder.list()!!.toList())
         assertEquals(2, server.posts.size)
         assertNotEquals("a new request", server.posts[0].requestId, server.posts[1].requestId)
@@ -344,12 +339,17 @@ class DownloadManagerTest {
         manager.want("One.mkv")
         val run = manager.start()
         val job = server.awaitJob("One.mkv")
+        val unreachable = scope.launch(Dispatchers.Unconfined) {
+            manager.downloads.first { list -> list.any { it.note == "The server cannot be reached." } }
+        }
         server.cuts = 3
         job.message = "One subtitle track was left out."
         job.finish(video)
         val done = manager.await { it.state == DownloadState.DONE }
         assertArrayEquals(video.bytes, File(done.file!!).readBytes())
-        assertEquals("it never looked out of reach", 1, server.posts.size)
+        assertFalse("it never looked out of reach", unreachable.isCompleted)
+        unreachable.cancelAndJoin()
+        assertEquals("the same job was used", 1, server.posts.size)
         run.join()
         val next = manager()
         next.load()
@@ -547,7 +547,6 @@ class DownloadManagerTest {
             @Volatile var head = 0
             @Volatile var error: String? = null
             @Volatile var message: String? = null
-            @Volatile var hdr = false
 
             fun grow(video: FakeVideo, to: Int) {
                 bytes = video.growing.copyOf(to)
@@ -578,7 +577,6 @@ class DownloadManagerTest {
                 put("head_size", if (state == "ready") head else null)
                 put("error", error)
                 put("message", message)
-                if (hdr) put("color", buildJsonObject { put("primaries", 9); put("transfer", 16); put("matrix", 9) })
             }.toString()
         }
 

@@ -344,15 +344,10 @@ class DownloadManager(
     private fun clientFor(server: DownloadServer) =
         DownloadClient(server.host, server.port, credentialFor(server.host, server.port))
 
-    /**
-     * The download's file, a new one if there is none; null when the user no
-     * longer wants it. The new one's name was free, so a download that has the
-     * same has lost its file, for example to a file manager.
-     */
+    /** The download's file, a new one if there is none; null when the user no longer wants it. */
     private fun openPartial(id: String, name: String): DownloadFile? {
         find(id)?.partial?.let(storage::open)?.let { return it }
         val created = storage.create(name)
-        list.update { all -> all.map { if (it.partial == created) it.copy(partial = null) else it } }
         if (!change(id) { it.copy(partial = created) }) {
             storage.delete(created)
             return null
@@ -440,7 +435,7 @@ class DownloadManager(
         val saved = storage.finish(partial, name)
         val released = ReleasedJob(download.server, job.id, System.currentTimeMillis())
         synchronized(saving) { this.released += released }
-        // The name was free: a download that has it already has lost its file.
+        // The name was free: a download that has it already was deleted in a file manager.
         list.update { all -> all.filter { it.file != saved.file } }
         val wanted = change(download.id) {
             it.copy(
@@ -493,7 +488,7 @@ class DownloadManager(
             it.copy(
                 state = DownloadState.WAITING, jobId = null, requestId = newId(),
                 progress = null, secondsLeft = null, note = null,
-                size = null, durationSeconds = null, width = null, height = null, color = null,
+                size = null,
             )
         }
     }

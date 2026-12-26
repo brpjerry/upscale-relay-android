@@ -141,7 +141,7 @@ internal fun DownloadsFolderSetting(viewModel: RelayViewModel, state: RelayUiSta
     Text(if (chosen) folderLabel(state.downloadsFolder) else "The app's own storage")
     Text(
         if (chosen) {
-            "New downloads are saved here. Earlier ones stay where they are."
+            "New downloads are saved here. Files that were saved before stay where they are."
         } else {
             "Android deletes these downloads together with the app. Choose a folder to keep them."
         },
