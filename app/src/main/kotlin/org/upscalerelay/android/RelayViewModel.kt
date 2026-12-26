@@ -440,8 +440,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                                 .format(position, duration, reconnecting),
                         )
                         if (!reconnecting && !leaving && !atEnd && mutableUi.value.playingDownload != null) {
-                            // Nothing else will say so: no connection failed.
+                            // No connection failed, so nothing else ends this or says why.
                             mutableUi.update { it.copy(error = "The video stopped because its file could not be read.") }
+                            closePlayback()
                         }
                     }
                 }
@@ -461,6 +462,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 // wake-triggered connect has already failed.
                 viewModelScope.launch(actionErrors) {
                     discovery.start()
+                    resumeDownloads()
                     if (!resumePendingPlayback("network available")) {
                         reconnectQuietly("network available")
                     }
