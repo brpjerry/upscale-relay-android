@@ -53,7 +53,10 @@ internal fun DownloadsDestination(viewModel: RelayViewModel, state: RelayUiState
             PlaceholderCard("Press and hold a video of the server and choose Download upscaled. It then plays here without the server.")
             return@Column
         }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(
+            state = rememberPersistedListState(viewModel, "downloads"),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             items(downloadsInScreenOrder(state.downloads), key = { it.id }) { download ->
                 DownloadItem(viewModel, state, download, onDelete = { deleting = download.id })
             }

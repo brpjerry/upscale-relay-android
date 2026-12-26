@@ -2,6 +2,7 @@ package org.upscalerelay.android
 
 import android.content.Context
 import android.os.Environment
+import android.os.SystemClock
 import androidx.core.net.toUri
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +44,8 @@ internal object Downloads {
             storage = AppDownloadStorage(app),
             credentialFor = servers::credentialFor,
             log = { AppLog.i(TAG, it) },
+            // nanoTime stands still while the device sleeps.
+            elapsedMillis = SystemClock::elapsedRealtime,
         )
     }.also { manager = it }
 

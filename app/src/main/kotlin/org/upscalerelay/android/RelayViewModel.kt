@@ -439,6 +439,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             "playback ended without EOS (pos=%.1f dur=%.1f reconnecting=%b); keeping saved progress"
                                 .format(position, duration, reconnecting),
                         )
+                        if (!reconnecting && !leaving && !atEnd && mutableUi.value.playingDownload != null) {
+                            // Nothing else will say so: no connection failed.
+                            mutableUi.update { it.copy(error = "The video stopped because its file could not be read.") }
+                        }
                     }
                 }
                 mutableUi.value = mutableUi.value.copy(playerState = state)
@@ -2436,12 +2440,17 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 closingJob?.join()
                 startDownload(download)
             }.onFailure { error ->
-                AppLog.e(TAG, "could not play the download: ${error.message}")
-                activeOrigin = null
-                stopSystemMediaIntegration()
-                mutableUi.update { it.closed(newerOpen = false).copy(error = error.message) }
+                downloadNotOpened(error)
             }
         }
+    }
+
+    /** Back to where it was opened from, with the reason. */
+    private fun downloadNotOpened(error: Throwable) {
+        AppLog.e(TAG, "could not play the download: ${error.message}")
+        activeOrigin = null
+        stopSystemMediaIntegration()
+        mutableUi.update { it.closed(newerOpen = false).copy(error = error.message ?: "The video could not be played.") }
     }
 
     /** Loads [download] into the player. The last video goes first: if this one cannot be opened, nothing plays. */
@@ -3227,6 +3236,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
+            if (origin is PlaybackOrigin.Downloaded) return downloadNotOpened(error)
             AppLog.e(TAG, "auto-advance failed: ${error.message}")
             mutableUi.update {
                 it.copy(
@@ -3626,7 +3636,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             if (tree != null) {
                 val resolver = getApplication<Application>().contentResolver
                 val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                val known = resolver.persistedUriPermissions.any { it.uri == tree && it.isWritePermission }
+                // Local may read the same folder already, and earlier downloads may be in it.
+                val before = resolver.persistedUriPermissions.find { it.uri == tree }
+                val added = (if (before?.isReadPermission == true) 0 else Intent.FLAG_GRANT_READ_URI_PERMISSION) or
+                    (if (before?.isWritePermission == true) 0 else Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                 runPlaybackCatching {
                     withContext(Dispatchers.IO) {
                         resolver.takePersistableUriPermission(tree, access)
@@ -3634,7 +3647,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.onFailure { error ->
                     AppLog.w(TAG, "the picked downloads folder cannot be used: ${error.cause ?: error}")
-                    if (!known) runPlaybackCatching { resolver.releasePersistableUriPermission(tree, access) }
+                    if (added != 0) runPlaybackCatching { resolver.releasePersistableUriPermission(tree, added) }
                     val reason = (error as? DownloadStorageException)?.message ?: "Android gave no access to it."
                     mutableUi.update { it.copy(error = "That folder cannot be used for downloads. $reason") }
                     return@launch
@@ -4000,7 +4013,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 put("build_fingerprint", Build.FINGERPRINT)
                 put("mpv_version", playerVersions["mpv"].orEmpty())
                 put("ffmpeg_version", playerVersions["ffmpeg"].orEmpty())
-                put("server", "${state.host}:${state.port}")
+                put("server", state.playingDownload?.let { "${it.host}:${it.port}" } ?: "${state.host}:${state.port}")
                 put("file", state.playingPath ?: "")
                 put(
                     "source",

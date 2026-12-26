@@ -74,7 +74,7 @@ internal class DocumentDownloadStorage(
         val free = numberedNames(name).first { it.lowercase() !in taken }
         // A provider that renames never replaces another file.
         val renamed = DocumentsContract.renameDocument(resolver, uri, free) ?: throw DownloadStorageException(NOT_IN_PLACE)
-        SavedDownload(renamed.toString(), text(renamed, Document.COLUMN_DISPLAY_NAME) ?: free)
+        SavedDownload(renamed.toString(), runCatching { text(renamed, Document.COLUMN_DISPLAY_NAME) }.getOrNull() ?: free)
     }
 
     override fun exists(file: String): Boolean {
@@ -99,10 +99,14 @@ internal class DocumentDownloadStorage(
     fun check() = saving {
         var file = create("Upscale Relay test")
         try {
-            (open(file) ?: throw DownloadStorageException(NOT_IN_PLACE)).use { opened ->
-                opened.write(0, ByteBuffer.wrap(byteArrayOf(1, 2)))
-                opened.write(0, ByteBuffer.wrap(byteArrayOf(3)))
-                if (opened.length != 2L) throw DownloadStorageException(NOT_IN_PLACE)
+            // Opened again, it still has to hold what was written before.
+            for (length in 0L..1L) {
+                (open(file) ?: throw DownloadStorageException(NOT_IN_PLACE)).use { opened ->
+                    if (opened.length != length) throw DownloadStorageException(NOT_IN_PLACE)
+                    opened.write(length, ByteBuffer.wrap(byteArrayOf(1)))
+                    opened.write(0, ByteBuffer.wrap(byteArrayOf(2)))
+                    opened.sync()
+                }
             }
             file = finish(file, "Upscale Relay test").file
         } catch (error: Exception) {

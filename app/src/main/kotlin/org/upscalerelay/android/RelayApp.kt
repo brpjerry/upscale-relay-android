@@ -307,7 +307,7 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
  * the browser from composition) or reconnecting does not reset the list.
  */
 @Composable
-private fun rememberPersistedListState(viewModel: RelayViewModel, key: String): LazyListState {
+internal fun rememberPersistedListState(viewModel: RelayViewModel, key: String): LazyListState {
     val listState = remember(key) {
         val (index, offset) = viewModel.savedListScroll(key)
         LazyListState(index, offset)
@@ -355,7 +355,8 @@ private fun TabletShell(viewModel: RelayViewModel, state: RelayUiState) {
     }
     Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
         NavigationRail(
-            modifier = Modifier.fillMaxHeight().width(104.dp),
+            // A phone on its side is not high enough for all of them.
+            modifier = Modifier.fillMaxHeight().width(104.dp).verticalScroll(rememberScrollState()),
             header = {
                 Text(
                     "UR",

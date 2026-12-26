@@ -58,6 +58,8 @@ class DownloadManager(
     private val credentialFor: (host: String, port: Int) -> ServerCredential?,
     private val log: (String) -> Unit = {},
     private val pace: DownloadPace = DownloadPace(),
+    /** Counts while the device sleeps, too. */
+    private val elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
     private val list = MutableStateFlow<List<Download>>(emptyList())
 
@@ -77,7 +79,7 @@ class DownloadManager(
     /** The work on each download, by its id. */
     private val followers = ConcurrentHashMap<String, Job>()
 
-    /** Servers that do not answer, or take nothing right now, and since when (nanoTime). */
+    /** Servers that do not answer, or take nothing right now, and since when ([elapsedMillis]). */
     private val outOfReach = ConcurrentHashMap<DownloadServer, Long>()
     private val wakeUps = MutableStateFlow(0)
 
@@ -205,7 +207,7 @@ class DownloadManager(
         while (true) {
             val pending = list.value.filter { it.isPending }
             if (pending.isEmpty()) return@coroutineScope // and what still runs tells the servers
-            if (pending.all { isGivenUp(it.server) }) {
+            if (!hasWork()) {
                 log("no answer from the server; downloads wait")
                 break
             }
@@ -222,8 +224,11 @@ class DownloadManager(
         coroutineContext.cancelChildren()
     }
 
+    /** Whether [run] has something to do: false for what waits for a server that was given up. */
+    fun hasWork(): Boolean = list.value.any { it.isPending && !isGivenUp(it.server) }
+
     private fun isGivenUp(server: DownloadServer): Boolean =
-        outOfReach[server]?.let { System.nanoTime() - it >= pace.giveUpMillis * 1_000_000 } == true
+        outOfReach[server]?.let { elapsedMillis() - it >= pace.giveUpMillis } == true
 
     /** Sees one download through. */
     private suspend fun follow(id: String) {
@@ -266,7 +271,7 @@ class DownloadManager(
                 return fail(id, "The server's answer about this download could not be used.")
             }
             if (waitsFor != null) {
-                outOfReach.putIfAbsent(download.server, System.nanoTime())
+                outOfReach.putIfAbsent(download.server, elapsedMillis())
                 change(id, save = false) {
                     it.copy(state = DownloadState.WAITING, secondsLeft = null, note = waitsFor)
                 }
@@ -339,10 +344,15 @@ class DownloadManager(
     private fun clientFor(server: DownloadServer) =
         DownloadClient(server.host, server.port, credentialFor(server.host, server.port))
 
-    /** The download's file, a new one if there is none; null when the user no longer wants it. */
+    /**
+     * The download's file, a new one if there is none; null when the user no
+     * longer wants it. The new one's name was free, so a download that has the
+     * same has lost its file, for example to a file manager.
+     */
     private fun openPartial(id: String, name: String): DownloadFile? {
         find(id)?.partial?.let(storage::open)?.let { return it }
         val created = storage.create(name)
+        list.update { all -> all.map { if (it.partial == created) it.copy(partial = null) else it } }
         if (!change(id) { it.copy(partial = created) }) {
             storage.delete(created)
             return null
@@ -371,7 +381,7 @@ class DownloadManager(
         }
         // The start is the last thing to come: while there is more, none of it is new.
         if (have != job.size) transfer.head = 0
-        show(id, job, have, transfer)
+        show(id, job, have + transfer.head, transfer)
         var shown = System.nanoTime()
         suspend fun bring(first: Long, last: Long, arrived: (Int) -> Unit): Boolean {
             val began = System.nanoTime()
@@ -393,7 +403,7 @@ class DownloadManager(
             val last = minOf(job.available, have + SLICE_BYTES) - 1
             if (bring(have, last) { have += it } || System.nanoTime() >= until) break
         }
-        show(id, job, have, transfer)
+        show(id, job, have + transfer.head, transfer)
         if (job.state != DownloadJobState.READY || have != job.size) return false
         // The fonts are in it, so it can be large: goes on where a cut connection left it.
         val headSize = job.headSize ?: 0
@@ -430,6 +440,8 @@ class DownloadManager(
         val saved = storage.finish(partial, name)
         val released = ReleasedJob(download.server, job.id, System.currentTimeMillis())
         synchronized(saving) { this.released += released }
+        // The name was free: a download that has it already has lost its file.
+        list.update { all -> all.filter { it.file != saved.file } }
         val wanted = change(download.id) {
             it.copy(
                 state = DownloadState.DONE, file = saved.file, name = saved.name, partial = null, jobId = null,
@@ -479,7 +491,8 @@ class DownloadManager(
         dropPartial(id)
         change(id) {
             it.copy(
-                jobId = null, requestId = newId(), progress = null,
+                state = DownloadState.WAITING, jobId = null, requestId = newId(),
+                progress = null, secondsLeft = null, note = null,
                 size = null, durationSeconds = null, width = null, height = null, color = null,
             )
         }

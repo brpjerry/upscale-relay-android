@@ -210,6 +210,22 @@ class DownloadManagerTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `a file deleted behind the app's back is not mistaken for a new one of the same name`() = test {
+        val manager = manager()
+        manager.want("A/01.mkv")
+        manager.start()
+        server.awaitJob("A/01.mkv").finish(FakeVideo(size = 1_000, head = 10))
+        assertTrue(File(manager.await { it.state == DownloadState.DONE }.file!!).delete())
+
+        manager.want("B/01.mkv")
+        manager.start()
+        server.awaitJob("B/01.mkv").finish(FakeVideo(size = 1_000, head = 10))
+        manager.await { it.path == "B/01.mkv" && it.state == DownloadState.DONE }
+        assertEquals("one file, one download", "B/01.mkv", manager.only().path)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `a full disk fails the download with the reason, and a retry goes on from there`() = test {
         val video = FakeVideo(size = 400_000, head = 1_000)
         val storage = LimitedStorage(FileDownloadStorage { folder }, limit = 150_000)
@@ -307,7 +323,7 @@ class DownloadManagerTest {
             server.refusal = status to """{"error":"$code","message":"Not right now."}"""
             val manager = manager()
             manager.want("$code.mkv")
-            manager.start()
+            val run = manager.start()
             await("it asks again") { server.posts.size >= 2 }
             assertEquals("the same request", 1, server.posts.map { it.requestId }.toSet().size)
             assertEquals(DownloadState.WAITING, manager.downloads.value.last().state)
@@ -316,6 +332,7 @@ class DownloadManagerTest {
             server.refusal = null
             server.awaitJob("$code.mkv").finish(FakeVideo(size = 1_000, head = 10))
             manager.await { it.path == "$code.mkv" && it.state == DownloadState.DONE }
+            withTimeout(TIMEOUT_MILLIS) { run.join() } // the next manager has the same list
         }
     }
 

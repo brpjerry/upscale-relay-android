@@ -103,11 +103,8 @@ class DownloadService : Service() {
         lastStart = startId
         if (work?.isActive != true) {
             work = scope.launch {
-                do {
-                    val start = lastStart
-                    manager.run()
-                    // Something may have been added as the last download ended.
-                } while (start != lastStart)
+                // Something may be added as the last download ends.
+                do manager.run() while (manager.hasWork())
                 stopSelf(lastStart)
             }
         }
