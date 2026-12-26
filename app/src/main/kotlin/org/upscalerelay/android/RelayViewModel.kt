@@ -66,6 +66,7 @@ import org.upscalerelay.client.RelaySessionController
 import org.upscalerelay.client.SessionState
 import org.upscalerelay.client.TeardownUnconfirmedException
 import org.upscalerelay.client.TransportStats
+import org.upscalerelay.client.UpscaleSettings
 import org.upscalerelay.client.classifyFailure
 import org.upscalerelay.client.pairWithServer
 import org.upscalerelay.demux.AndroidMediaSource
@@ -1800,13 +1801,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     val endpoint = currentController.prepareLocalPlayback(
                         source = source,
                         originalMediaUrl = localBridge.url,
-                        display = settled.display,
-                        requestedModel = settled.selectedModel,
-                        qualityTier = settled.qualityTier,
-                        fitMode = settled.fitMode,
-                        resizeAlgorithm = settled.resizeAlgorithm.ifEmpty { null },
-                        highBitDepth = downlinkDepth(settled),
-                        displayTarget = displayTarget(settled),
+                        settings = upscaleSettings(settled),
                         bufferTargetMillis = cacheTargetEstimateMillis(
                             settled.cacheMib, settled.capabilities, settled.qualityTier,
                         ),
@@ -1898,13 +1893,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     confirmPriorRelease(active)
                     return active.preparePlayback(
                         path = file.path,
-                        display = settled.display,
-                        requestedModel = settled.selectedModel,
-                        qualityTier = settled.qualityTier,
-                        fitMode = settled.fitMode,
-                        resizeAlgorithm = settled.resizeAlgorithm.ifEmpty { null },
-                        highBitDepth = downlinkDepth(settled),
-                        displayTarget = displayTarget(settled),
+                        settings = upscaleSettings(settled),
                         bufferTargetMillis = cacheTargetEstimateMillis(
                             settled.cacheMib, settled.capabilities, settled.qualityTier,
                         ),
@@ -2760,13 +2749,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val endpoint = when (origin) {
             is PlaybackOrigin.ServerFile -> next.preparePlayback(
                 path = origin.path,
-                display = state.display,
-                requestedModel = model,
-                qualityTier = tier,
-                fitMode = state.fitMode,
-                resizeAlgorithm = state.resizeAlgorithm.ifEmpty { null },
-                highBitDepth = downlinkDepth(state),
-                displayTarget = displayTarget(state),
+                settings = upscaleSettings(state.copy(selectedModel = model, qualityTier = tier)),
                 bufferTargetMillis = cacheTargetEstimateMillis(state.cacheMib, connected.capabilities, tier),
             )
             is PlaybackOrigin.LocalDocument -> {
@@ -2789,13 +2772,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     next.prepareLocalPlayback(
                         source = source,
                         originalMediaUrl = bridge.url,
-                        display = state.display,
-                        requestedModel = model,
-                        qualityTier = tier,
-                        fitMode = state.fitMode,
-                        resizeAlgorithm = state.resizeAlgorithm.ifEmpty { null },
-                        highBitDepth = downlinkDepth(state),
-                        displayTarget = displayTarget(state),
+                        settings = upscaleSettings(state.copy(selectedModel = model, qualityTier = tier)),
                         bufferTargetMillis = cacheTargetEstimateMillis(state.cacheMib, connected.capabilities, tier),
                     ).also { pendingSource = null }
                 } finally {
@@ -3375,6 +3352,17 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             Build.VERSION.SDK_INT,
             state.powerSave,
         )
+
+    /** What an open asks the server for as things stand. */
+    private fun upscaleSettings(state: RelayUiState) = UpscaleSettings(
+        display = state.display,
+        model = state.selectedModel,
+        qualityTier = state.qualityTier,
+        fitMode = state.fitMode,
+        resizeAlgorithm = state.resizeAlgorithm.ifEmpty { null },
+        highBitDepth = downlinkDepth(state),
+        displayTarget = displayTarget(state),
+    )
 
     /** Persists the watch position (throttled); near the end it clears it. */
     private fun maybeSaveProgress(mpv: MpvMetrics) {

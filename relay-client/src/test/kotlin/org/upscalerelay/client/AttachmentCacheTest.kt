@@ -8,7 +8,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.upscalerelay.protocol.AttachmentManifestEntry
-import org.upscalerelay.protocol.DisplaySize
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -17,7 +16,7 @@ class AttachmentCacheTest {
     @Test
     fun `server-file negotiation fields are capability gated`() {
         val old = serverFileOpenMessage(
-            "movie.mkv", "passthrough", DisplaySize(1920, 1080), "lossless-hevc", "fit", null,
+            "movie.mkv", passthroughRequest(1920, 1080),
             requestMuxedAuxTracks = false,
             requestCachedAttachments = false,
         )
@@ -25,7 +24,7 @@ class AttachmentCacheTest {
         assertFalse("aux_attachments" in old)
 
         val embedded = serverFileOpenMessage(
-            "movie.mkv", "passthrough", DisplaySize(1920, 1080), "lossless-hevc", "fit", null,
+            "movie.mkv", passthroughRequest(1920, 1080),
             requestMuxedAuxTracks = true,
             requestCachedAttachments = false,
         )
@@ -33,7 +32,7 @@ class AttachmentCacheTest {
         assertEquals("embedded", embedded.getValue("aux_attachments").jsonPrimitive.content)
 
         val cached = serverFileOpenMessage(
-            "movie.mkv", "passthrough", DisplaySize(1920, 1080), "lossless-hevc", "fit", null,
+            "movie.mkv", passthroughRequest(1920, 1080),
             requestMuxedAuxTracks = true,
             requestCachedAttachments = true,
         )

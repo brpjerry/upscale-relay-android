@@ -167,7 +167,7 @@ class ControlChannelTest {
                     durationSeconds = 60.0,
                     sampleAspectNumerator = numerator, sampleAspectDenominator = denominator,
                 ),
-                "passthrough", DisplaySize(1920, 1080), "lossless-hevc", "fit", null,
+                passthroughRequest(2960, 1848),
             )
             control.close()
             return socket.sent.last { it["type"]?.jsonPrimitive?.content == "open_session" }
@@ -189,9 +189,8 @@ class ControlChannelTest {
     @Test
     fun `opens carry deep colour and the display, and a display never goes alone`() = runBlocking {
         fun serverFile(depth: HighBitDepth?, target: DisplayTarget?) = serverFileOpenMessage(
-            "clip.mkv", "passthrough", DisplaySize(1920, 1080), "lossless-hevc", "fit", null,
+            "clip.mkv", passthroughRequest(1920, 1080, color = ColorRequest(depth, target)),
             requestMuxedAuxTracks = true, requestCachedAttachments = true,
-            highBitDepth = depth, displayTarget = target,
         )
         val mapped = serverFile(HighBitDepth.HDR, DisplayTarget.SDR)
         assertEquals("hdr", mapped["high_bit_depth"]?.jsonPrimitive?.content)
@@ -214,8 +213,7 @@ class ControlChannelTest {
                 averageRateNumerator = 24_000, averageRateDenominator = 1001,
                 durationSeconds = 60.0,
             ),
-            "passthrough", DisplaySize(2960, 1848), "hevc-qp4", "fit", null,
-            highBitDepth = HighBitDepth.HDR, displayTarget = DisplayTarget.SDR,
+            passthroughRequest(2960, 1848, color = ColorRequest(HighBitDepth.HDR, DisplayTarget.SDR)),
         )
         control.close()
         val uplink = socket.sent.last { it["type"]?.jsonPrimitive?.content == "open_session" }
@@ -228,7 +226,7 @@ class ControlChannelTest {
         suspend fun sentVideo(info: UplinkVideoInfo): JsonObject {
             val socket = FakeSocket()
             val control = connected(socket)
-            control.openUplinkSession(info, "passthrough", DisplaySize(2960, 1848), "hevc-qp4", "fit", null)
+            control.openUplinkSession(info, passthroughRequest(2960, 1848))
             control.close()
             return socket.sent.last { it["type"]?.jsonPrimitive?.content == "open_session" }
                 .getValue("video").jsonObject
@@ -277,8 +275,7 @@ class ControlChannelTest {
     }
 
     private suspend fun open(control: ControlChannel) {
-        control.openSession("clip.mkv", "passthrough", DisplaySize(1920, 1080),
-            "lossless-hevc", "fit", null, false, false)
+        control.openSession("clip.mkv", passthroughRequest(1920, 1080), false, false)
     }
 
     private class FakeSocket : WebSocket, WebSocket.Factory {
@@ -312,3 +309,7 @@ class ControlChannelTest {
         override fun cancel() { cancelled = true }
     }
 }
+
+/** What an open or a download asks for when the settings do not matter to the test. */
+internal fun passthroughRequest(width: Int, height: Int, color: ColorRequest = ColorRequest(null, null)) =
+    UpscaleRequest("passthrough", DisplaySize(width, height), "lossless-hevc", "fit", null, color)

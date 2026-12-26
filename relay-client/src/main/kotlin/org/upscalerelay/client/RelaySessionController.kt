@@ -341,13 +341,7 @@ class RelaySessionController internal constructor(
 
     suspend fun preparePlayback(
         path: String,
-        display: DisplaySize,
-        requestedModel: String? = null,
-        qualityTier: String = "lossless-hevc",
-        fitMode: String = "fit",
-        resizeAlgorithm: String? = null,
-        highBitDepth: HighBitDepth? = null,
-        displayTarget: DisplayTarget? = null,
+        settings: UpscaleSettings,
         /** How much video the server keeps buffered here (§5); null keeps its default. */
         bufferTargetMillis: Long? = null,
     ): PlaybackEndpoint {
@@ -355,14 +349,7 @@ class RelaySessionController internal constructor(
         stateMachine.transition(SessionState.OPENING)
         return try {
             val caps = requireNotNull(capabilities)
-            require(qualityTier in ANDROID_HEVC_TIERS) { "Android does not support tier '$qualityTier'" }
-            require(qualityTier in caps.qualityTiers) { "server does not support tier '$qualityTier'" }
-            require(fitMode in FIT_MODES) { "unknown fit mode '$fitMode'" }
-            require(resizeAlgorithm == null || resizeAlgorithm in caps.resizeAlgorithms) {
-                "server does not support resize algorithm '$resizeAlgorithm'"
-            }
-            val model = ModelChoice.chosenModel(caps, requestedModel)
-            val color = ColorRequest.negotiate(caps, highBitDepth, displayTarget)
+            val upscale = UpscaleRequest.of(settings, caps)
             val requestMuxedAuxTracks = caps.muxedAuxTracks
             val requestCachedAttachments = requestMuxedAuxTracks && caps.attachmentCacheVersion >= 1
             requestedAuxTracks = if (requestMuxedAuxTracks) "muxed" else null
@@ -373,15 +360,13 @@ class RelaySessionController internal constructor(
             }
             val session = SessionInfo.fromJson(
                 requireNotNull(control).openSession(
-                    path, model, display, qualityTier, fitMode, resizeAlgorithm,
+                    path, upscale,
                     requestMuxedAuxTracks = requestMuxedAuxTracks,
                     requestCachedAttachments = requestCachedAttachments,
-                    highBitDepth = color.highBitDepth,
-                    displayTarget = color.displayTarget,
                     bufferTargetMillis = bufferTargetMillis,
                     resume = caps.sessionResume,
                 ),
-            ).copy(model = model)
+            ).copy(model = upscale.model)
             rememberOpened(session, caps)
             require(session.uplinkToken == null) { "server_file unexpectedly requires an uplink" }
             require(session.downlinkContainer == "matroska") {
@@ -444,11 +429,11 @@ class RelaySessionController internal constructor(
             )
             receiver = downlink
             activeSession = session
-            activeModel = model
-            activeQualityTier = qualityTier
-            activeFitMode = fitMode
-            activeResizeAlgorithm = session.resizeAlgorithm ?: resizeAlgorithm
-            negotiatedDisplayTarget = color.displayTarget
+            activeModel = upscale.model
+            activeQualityTier = upscale.qualityTier
+            activeFitMode = upscale.fitMode
+            activeResizeAlgorithm = session.resizeAlgorithm ?: upscale.resizeAlgorithm
+            negotiatedDisplayTarget = upscale.color.displayTarget
             originalMediaUrl = if (session.needsExternalMedia) requireNotNull(control).mediaUrl(path) else null
             originalMediaCredential = credential.takeIf { session.needsExternalMedia }
             currentEpoch.set(session.epoch)
@@ -472,10 +457,10 @@ class RelaySessionController internal constructor(
                 requestedAuxAttachments = requestedAuxAttachments,
                 attachmentCacheStats = attachmentCacheStats,
                 session = session,
-                model = model,
-                qualityTier = qualityTier,
-                fitMode = fitMode,
-                resizeAlgorithm = session.resizeAlgorithm ?: resizeAlgorithm,
+                model = upscale.model,
+                qualityTier = upscale.qualityTier,
+                fitMode = upscale.fitMode,
+                resizeAlgorithm = session.resizeAlgorithm ?: upscale.resizeAlgorithm,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -500,13 +485,7 @@ class RelaySessionController internal constructor(
     suspend fun prepareLocalPlayback(
         source: UplinkMediaSource,
         originalMediaUrl: String,
-        display: DisplaySize,
-        requestedModel: String? = null,
-        qualityTier: String = "lossless-hevc",
-        fitMode: String = "fit",
-        resizeAlgorithm: String? = null,
-        highBitDepth: HighBitDepth? = null,
-        displayTarget: DisplayTarget? = null,
+        settings: UpscaleSettings,
         /** How much video the server keeps buffered here (§5); null keeps its default. */
         bufferTargetMillis: Long? = null,
     ): PlaybackEndpoint {
@@ -514,34 +493,25 @@ class RelaySessionController internal constructor(
         stateMachine.transition(SessionState.OPENING)
         return try {
             val caps = requireNotNull(capabilities)
-            require(qualityTier in ANDROID_HEVC_TIERS) { "Android does not support tier '$qualityTier'" }
-            require(qualityTier in caps.qualityTiers) { "server does not support tier '$qualityTier'" }
-            require(fitMode in FIT_MODES) { "unknown fit mode '$fitMode'" }
-            require(resizeAlgorithm == null || resizeAlgorithm in caps.resizeAlgorithms) {
-                "server does not support resize algorithm '$resizeAlgorithm'"
-            }
-            val model = ModelChoice.chosenModel(caps, requestedModel)
+            val upscale = UpscaleRequest.of(settings, caps)
             val sourceSize = VideoSize.of(source.videoInfo.width, source.videoInfo.height)
-            val color = ColorRequest.negotiate(caps, highBitDepth, displayTarget)
             // HDR10+ rides in the frames, so only the first keyframe tells
             // (§3.6). It matters only to a session the server may map.
-            val video = if (color.displayTarget != null && source.probeFirstKeyframeHdr10Plus()) {
+            val video = if (upscale.color.displayTarget != null && source.probeFirstKeyframeHdr10Plus()) {
                 source.videoInfo.copy(hdr10Plus = true)
             } else {
                 source.videoInfo
             }
             val session = SessionInfo.fromJson(
                 requireNotNull(control).openUplinkSession(
-                    video, model, display, qualityTier, fitMode, resizeAlgorithm,
-                    highBitDepth = color.highBitDepth,
-                    displayTarget = color.displayTarget,
+                    video, upscale,
                     bufferTargetMillis = bufferTargetMillis,
                     resume = caps.sessionResume,
                 ),
             ).copy(
                 sourceHasAudio = source.videoInfo.sourceHasAudio,
                 sourceHasAuxiliary = source.videoInfo.sourceHasAuxiliary,
-                model = model,
+                model = upscale.model,
                 sourceSize = sourceSize,
             )
             rememberOpened(session, caps)
@@ -581,11 +551,11 @@ class RelaySessionController internal constructor(
             sender.startEpoch(epoch = 0)
 
             activeSession = session
-            activeModel = model
-            activeQualityTier = qualityTier
-            activeFitMode = fitMode
-            activeResizeAlgorithm = session.resizeAlgorithm ?: resizeAlgorithm
-            negotiatedDisplayTarget = color.displayTarget
+            activeModel = upscale.model
+            activeQualityTier = upscale.qualityTier
+            activeFitMode = upscale.fitMode
+            activeResizeAlgorithm = session.resizeAlgorithm ?: upscale.resizeAlgorithm
+            negotiatedDisplayTarget = upscale.color.displayTarget
             this.originalMediaUrl = originalMediaUrl.takeIf { session.needsExternalMedia }
             originalMediaCredential = null
             currentEpoch.set(session.epoch)
@@ -602,10 +572,10 @@ class RelaySessionController internal constructor(
                 requestedAuxTracks = null,
                 requestedAuxAttachments = null,
                 session = session,
-                model = model,
-                qualityTier = qualityTier,
-                fitMode = fitMode,
-                resizeAlgorithm = session.resizeAlgorithm ?: resizeAlgorithm,
+                model = upscale.model,
+                qualityTier = upscale.qualityTier,
+                fitMode = upscale.fitMode,
+                resizeAlgorithm = session.resizeAlgorithm ?: upscale.resizeAlgorithm,
             )
         } catch (cancelled: CancellationException) {
             if (uplink == null) source.closeQuietly()

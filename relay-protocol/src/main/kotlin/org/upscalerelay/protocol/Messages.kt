@@ -110,6 +110,8 @@ data class Capabilities(
      * control connection, and resume_session take it over (§1.2).
      */
     val sessionResume: Boolean = false,
+    /** The server renders library videos to files this client can fetch (POST /downloads). */
+    val downloads: Boolean = false,
 ) {
     val phaseOneModel: String
         get() = models.firstOrNull { it.auto }?.name
@@ -171,6 +173,7 @@ data class Capabilities(
                 highBitDepth = value["high_bit_depth"].wireBoolean(),
                 displayMapping = value["display_mapping"].wireBoolean(),
                 sessionResume = value["session_resume"].wireBoolean(),
+                downloads = value["downloads"].wireBoolean(),
             )
         }
     }
@@ -714,14 +717,17 @@ fun JsonObject.requiredArray(name: String): JsonArray =
  * an object, a null) is absent, never an error: a malformed optional field
  * must not fail the message that carries it.
  */
-private fun JsonElement?.wireBoolean(): Boolean =
+internal fun JsonElement?.wireBoolean(): Boolean =
     (this as? JsonPrimitive)?.takeUnless { it.isString }?.booleanOrNull == true
 
-private fun JsonElement?.wireInt(): Int? =
+internal fun JsonElement?.wireInt(): Int? =
     (this as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
 
-private fun JsonElement?.wireLong(): Long? =
+internal fun JsonElement?.wireLong(): Long? =
     (this as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
 
-private fun JsonElement?.wireNumber(): Double? =
+internal fun JsonElement?.wireString(): String? =
+    (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+internal fun JsonElement?.wireNumber(): Double? =
     (this as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull?.takeIf { it.isFinite() }

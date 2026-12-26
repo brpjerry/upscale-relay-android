@@ -81,7 +81,7 @@ class SessionResumeTest {
 
     private suspend fun playing(bufferTargetMillis: Long? = null): PlaybackEndpoint {
         controller.connect(display)
-        val endpoint = controller.preparePlayback("show.mkv", display, bufferTargetMillis = bufferTargetMillis)
+        val endpoint = controller.preparePlayback("show.mkv", UpscaleSettings(display), bufferTargetMillis = bufferTargetMillis)
         controller.startServerPlayback()
         return endpoint
     }
