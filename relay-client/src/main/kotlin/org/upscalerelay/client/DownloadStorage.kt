@@ -48,15 +48,28 @@ interface DownloadFile : Closeable {
     fun sync()
 }
 
-class DownloadStorageException(message: String, cause: Throwable? = null) : IOException(message, cause)
+class DownloadStorageException(
+    message: String,
+    cause: Throwable? = null,
+    /** The place takes no file of this size, however much space it has. */
+    val fileTooLarge: Boolean = false,
+) : IOException(message, cause)
 
-/** [failure] for the user. A full disk is worth its own words: it is the likely one, and the user can help it. */
+/** [failure] for the user. What they can do something about is worth its own words. */
 fun downloadStorageFailure(failure: Exception): DownloadStorageException {
     val detail = failure.message.orEmpty()
-    val full = "ENOSPC" in detail || "No space left" in detail || "EDQUOT" in detail
+    fun says(vararg words: String) = words.any { it in detail }
+    val tooLarge = says("EFBIG", "File too large")
     return DownloadStorageException(
-        if (full) "There is not enough free space for this download." else "The download could not be saved to its folder.",
+        when {
+            tooLarge -> "This folder takes no file this large. SD cards and drives formatted as FAT32 stop at 4 GB. " +
+                "Choose another downloads folder in Settings, then retry."
+            says("ENOSPC", "No space left", "EDQUOT") ->
+                "There is not enough free space for this download. Free some up, then retry: it goes on where it stopped."
+            else -> "The download could not be saved to its folder."
+        },
         failure,
+        fileTooLarge = tooLarge,
     )
 }
 

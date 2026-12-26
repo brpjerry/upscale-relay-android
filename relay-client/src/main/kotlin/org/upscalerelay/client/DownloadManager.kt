@@ -220,12 +220,12 @@ class DownloadManager(
     /** Sees one download through. */
     private suspend fun follow(id: String) {
         var idleMillis = pace.pollMillis
-        val speed = TransferSpeed()
+        val transfer = Transfer()
         while (true) {
             val download = find(id)?.takeIf { it.isPending } ?: return
             val asked = System.nanoTime()
             val waitsFor: String? = try {
-                when (step(download, speed)) {
+                when (step(download, transfer)) {
                     Progress.ENDED -> return
                     Progress.MOVES -> {
                         idleMillis = pace.pollMillis
@@ -238,6 +238,8 @@ class DownloadManager(
                 throw error
             } catch (error: DownloadStorageException) {
                 log("cannot store '${download.name}': ${error.cause ?: error.message}")
+                // What there is of it would not fit any better the next time. Otherwise a retry goes on from it.
+                if (error.fileTooLarge) dropPartial(id)
                 return fail(id, error.message.orEmpty())
             } catch (_: UnknownDownloadException) {
                 log("the server no longer knows '${download.name}'; asking again")
@@ -269,7 +271,7 @@ class DownloadManager(
     private enum class Progress { MOVES, WAITS, ENDED }
 
     /** Asks how the job is and fetches what there is of its file. */
-    private suspend fun step(download: Download, speed: TransferSpeed): Progress {
+    private suspend fun step(download: Download, transfer: Transfer): Progress {
         if (download.jobId == null) awaitTurn(download)
         val client = clientFor(download.server)
         val asked = System.nanoTime()
@@ -298,11 +300,11 @@ class DownloadManager(
             return Progress.ENDED
         }
         if (job.available == 0L) {
-            show(download.id, job, 0, speed)
+            show(download.id, job, 0, transfer)
             return if (job.state == DownloadJobState.QUEUED) Progress.WAITS else Progress.MOVES
         }
         val file = openPartial(download.id, known.name) ?: return Progress.ENDED
-        val complete = file.use { fetch(client, download.id, job, it, speed, until = asked + pace.pollMillis * 1_000_000) }
+        val complete = file.use { fetch(client, download.id, job, it, transfer, until = asked + pace.pollMillis * 1_000_000) }
         if (!complete) return Progress.MOVES
         finish(client, download, known.name, job)
         return Progress.ENDED
@@ -351,7 +353,7 @@ class DownloadManager(
         id: String,
         job: DownloadJob,
         file: DownloadFile,
-        speed: TransferSpeed,
+        transfer: Transfer,
         until: Long,
     ): Boolean {
         var have = file.length
@@ -360,33 +362,36 @@ class DownloadManager(
             dropPartial(id)
             return false
         }
-        show(id, job, have, speed)
+        // The start is the last thing to come: while there is more, none of it is new.
+        if (have != job.size) transfer.head = 0
+        show(id, job, have, transfer)
         var shown = System.nanoTime()
-        while (have < job.available) {
+        suspend fun bring(first: Long, last: Long, arrived: (Int) -> Unit): Boolean {
             val began = System.nanoTime()
-            val before = have
-            val last = minOf(job.available, have + SLICE_BYTES) - 1
-            val ended = client.fetchWhatComes(job.id, have, last) { bytes, count ->
-                file.write(have, ByteBuffer.wrap(bytes, 0, count))
-                have += count
+            var at = first
+            val ended = client.fetchWhatComes(job.id, first, last) { bytes, count ->
+                file.write(at, ByteBuffer.wrap(bytes, 0, count))
+                at += count
+                arrived(count)
                 val now = System.nanoTime()
                 if (now - shown >= SHOW_NANOS) {
                     shown = now
-                    show(id, job, have, speed)
+                    show(id, job, have + transfer.head, transfer)
                 }
             }
-            speed.add(have - before, System.nanoTime() - began)
-            if (ended || System.nanoTime() >= until) break
+            transfer.speed.add(at - first, System.nanoTime() - began)
+            return ended
         }
-        show(id, job, have, speed)
+        while (have < job.available) {
+            val last = minOf(job.available, have + SLICE_BYTES) - 1
+            if (bring(have, last) { have += it } || System.nanoTime() >= until) break
+        }
+        show(id, job, have, transfer)
         if (job.state != DownloadJobState.READY || have != job.size) return false
-        var head = 0L
-        while (head < (job.headSize ?: 0)) {
-            val ended = client.fetchWhatComes(job.id, head, job.headSize!! - 1) { bytes, count ->
-                file.write(head, ByteBuffer.wrap(bytes, 0, count))
-                head += count
-            }
-            if (ended) return false
+        // The fonts are in it, so it can be large: goes on where a cut connection left it.
+        val headSize = job.headSize ?: 0
+        while (transfer.head < headSize) {
+            if (bring(transfer.head, headSize - 1) { transfer.head += it }) return false
         }
         file.sync()
         return file.length == job.size
@@ -429,17 +434,20 @@ class DownloadManager(
         tellReleased(released, client)
     }
 
-    /** One number for both halves, and the longer of their two times. */
-    private fun show(id: String, job: DownloadJob, have: Long, speed: TransferSpeed) {
+    /**
+     * One number for both halves, and the longer of their two times. [have]
+     * counts every byte that came, those of the start twice.
+     */
+    private fun show(id: String, job: DownloadJob, have: Long, transfer: Transfer) {
         val made = job.progress ?: 0.0
-        val expected = job.size?.toDouble()
+        val expected = job.size?.let { it + (job.headSize ?: 0).toDouble() }
             ?: (job.available / made).takeIf { made >= ENOUGH_TO_GUESS && job.available > 0 }
         val state = when (job.state) {
             DownloadJobState.READY -> DownloadState.FINISHING
             DownloadJobState.RENDERING -> DownloadState.DOWNLOADING
             else -> DownloadState.WAITING
         }
-        val transferSeconds = expected?.let { speed.secondsFor(it - have) }
+        val transferSeconds = expected?.let { transfer.speed.secondsFor(it - have) }
         change(id, save = false) {
             it.copy(
                 state = state,
@@ -531,6 +539,14 @@ class DownloadManager(
         const val ENOUGH_TO_GUESS = 0.01
         const val SERVER_KEEPS_MILLIS = 48L * 60 * 60 * 1000
     }
+}
+
+/** What is known of a download only while it is worked on. */
+private class Transfer {
+    val speed = TransferSpeed()
+
+    /** How much of the file's start came for the second time. */
+    var head = 0L
 }
 
 /** How fast bytes come while they come: waiting for the server to make more does not count. */

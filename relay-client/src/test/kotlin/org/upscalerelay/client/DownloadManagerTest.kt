@@ -229,6 +229,50 @@ class DownloadManagerTest {
 
     // Bugs caught: 0, False positives: 0
     @Test
+    fun `a file too large for its folder starts over in the folder chosen by then, with the same job`() = test {
+        val video = FakeVideo(size = 400_000, head = 1_000)
+        var chosen = temporary.newFolder("fat32")
+        val storage = LimitedStorage(FileDownloadStorage { chosen }, limit = 150_000, reason = "File too large")
+        val manager = manager(storage)
+        manager.want("One.mkv")
+        manager.start()
+        server.awaitJob("One.mkv").finish(video)
+        val failed = manager.await { it.state == DownloadState.FAILED }
+        assertTrue(failed.error, "FAT32" in failed.error!!)
+        assertEquals("nothing useless is left there", emptyList<String>(), chosen.list()!!.toList())
+
+        chosen = folder
+        storage.limit = Long.MAX_VALUE
+        manager.retry(failed.id)
+        manager.start()
+        val done = manager.await { it.state == DownloadState.DONE }
+        assertEquals(File(folder, "One.mkv").path, done.file)
+        assertArrayEquals(video.bytes, File(done.file!!).readBytes())
+        assertEquals("with the same job", 1, server.posts.size)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a start cut off halfway goes on too`() = test {
+        val video = FakeVideo(size = 900_000, head = 600_000)
+        val manager = manager()
+        manager.want("One.mkv")
+        manager.start()
+        val job = server.awaitJob("One.mkv")
+        job.grow(video, 900_000)
+        await("every byte, but the old start") { partial("One.mkv").length() == 900_000L }
+        server.ranges.clear()
+        server.cuts = 1
+        job.finish(video)
+        val done = manager.await { it.state == DownloadState.DONE }
+        assertArrayEquals(video.bytes, File(done.file!!).readBytes())
+        val (first, second) = server.ranges.toList()
+        assertEquals(0L to 599_999L, first)
+        assertTrue("$second", second.first > 0 && second.second == 599_999L)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
     fun `what the server cannot make fails with its reason, and only a retry asks again`() = test {
         val manager = manager()
         manager.want("One.mkv")
@@ -428,13 +472,17 @@ class DownloadManagerTest {
         val growing: ByteArray = bytes.copyOf().also { it.fill(0, 0, head) }
     }
 
-    /** A disk with room for [limit] bytes a file. */
-    private class LimitedStorage(private val real: DownloadStorage, @Volatile var limit: Long) : DownloadStorage by real {
+    /** A disk with room for [limit] bytes a file, which gives [reason] for not taking more. */
+    private class LimitedStorage(
+        private val real: DownloadStorage,
+        @Volatile var limit: Long,
+        private val reason: String = "write failed: ENOSPC (No space left on device)",
+    ) : DownloadStorage by real {
         override fun open(file: String): DownloadFile? = real.open(file)?.let { opened ->
             object : DownloadFile by opened {
                 override fun write(position: Long, bytes: ByteBuffer) {
                     if (position + bytes.remaining() > limit) {
-                        throw downloadStorageFailure(IOException("write failed: ENOSPC (No space left on device)"))
+                        throw downloadStorageFailure(IOException(reason))
                     }
                     opened.write(position, bytes)
                 }
