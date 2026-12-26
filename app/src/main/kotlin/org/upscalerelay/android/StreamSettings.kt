@@ -1,6 +1,7 @@
 package org.upscalerelay.android
 
 import org.upscalerelay.protocol.DisplaySize
+import org.upscalerelay.protocol.DisplayTarget
 
 /*
  * The playback settings a relay stream is opened with, and whether the stream
@@ -66,3 +67,16 @@ internal fun RelayUiState.playerOutgrew(openedWith: StreamSettings): Boolean {
     val picture = session?.let { DisplaySize(it.downlinkWidth, it.downlinkHeight) } ?: return false
     return clearlySmaller(openedWith.display, display, picture, cover = fitMode == "cover")
 }
+
+/** The screen a video is made for. */
+internal data class TargetScreen(val size: DisplaySize, val target: DisplayTarget)
+
+/**
+ * The screen a download is made for: this device's at its best, as the player
+ * has it in full screen. The file is kept, so a small window, a battery saver
+ * or anything else that passes has no say in it, unlike for a stream.
+ */
+internal fun RelayUiState.downloadScreen(sdkInt: Int) = TargetScreen(
+    fullScreen ?: display,
+    displayTargetFor(sourceHdr = null, displayHdr, hdrOutput, sdkInt, powerSave = false),
+)

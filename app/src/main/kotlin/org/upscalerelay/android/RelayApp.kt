@@ -74,6 +74,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.automirrored.outlined.Toc
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lock
@@ -85,9 +86,12 @@ import androidx.compose.material.icons.outlined.Subtitles
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardColors
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalIconButton
@@ -329,7 +333,7 @@ private fun windowWidthDp(): Float =
 private fun isCompactWidth(): Boolean = windowWidthDp() < 600
 
 @Composable
-private fun contentPadding() = if (isCompactWidth()) 16.dp else 28.dp
+internal fun contentPadding() = if (isCompactWidth()) 16.dp else 28.dp
 
 @Composable
 private fun TabletShell(viewModel: RelayViewModel, state: RelayUiState) {
@@ -405,6 +409,7 @@ private fun DestinationContent(viewModel: RelayViewModel, state: RelayUiState) {
     when (state.destination) {
         TabletDestination.SERVER -> ServerDestination(viewModel, state)
         TabletDestination.LOCAL -> LocalDestination(viewModel, state)
+        TabletDestination.DOWNLOADS -> DownloadsDestination(viewModel, state)
         TabletDestination.RECENT -> RecentDestination(viewModel, state)
         TabletDestination.SETTINGS -> SettingsDestination(viewModel, state)
     }
@@ -414,6 +419,7 @@ private val TabletDestination.label: String
     get() = when (this) {
         TabletDestination.SERVER -> "Server"
         TabletDestination.LOCAL -> "Local"
+        TabletDestination.DOWNLOADS -> "Downloads"
         TabletDestination.RECENT -> "Recent"
         TabletDestination.SETTINGS -> "Settings"
     }
@@ -422,6 +428,7 @@ private val TabletDestination.icon
     get() = when (this) {
         TabletDestination.SERVER -> Icons.Outlined.Dns
         TabletDestination.LOCAL -> Icons.Outlined.Folder
+        TabletDestination.DOWNLOADS -> Icons.Outlined.Download
         TabletDestination.RECENT -> Icons.Outlined.History
         TabletDestination.SETTINGS -> Icons.Outlined.Settings
     }
@@ -616,8 +623,8 @@ private fun playbackHistoryLabel(progress: PlaybackProgress?): String? {
 }
 
 /**
- * Tap-to-open plus optional long-press (mark as watched) for a file card,
- * with long-press haptics. Directories pass a null onLongClick.
+ * Tap-to-open plus optional long-press (a menu, or mark as watched) for a
+ * file card, with long-press haptics. Directories pass a null onLongClick.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -636,9 +643,59 @@ private fun Modifier.fileCardClicks(
     )
 }
 
+/** One entry of a file's long-press menu. */
+internal data class FileAction(val label: String, val onClick: () -> Unit)
+
+/** A file that opens on a tap and offers [actions] on a long press. */
+@Composable
+internal fun FileCard(
+    actions: List<FileAction>,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    colors: CardColors = CardDefaults.cardColors(),
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Card(
+            modifier = Modifier.fillMaxWidth().fileCardClicks(
+                enabled = enabled,
+                onLongClick = if (actions.isEmpty()) null else ({ menuOpen = true }),
+                onClick = onClick,
+            ),
+            colors = colors,
+            content = content,
+        )
+        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+            actions.forEach { action ->
+                DropdownMenuItem(
+                    text = { Text(action.label) },
+                    onClick = {
+                        menuOpen = false
+                        action.onClick()
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** What a long press on a video of the server offers, in its library and in Recent. */
+private fun serverFileActions(viewModel: RelayViewModel, state: RelayUiState, path: String): List<FileAction> =
+    listOfNotNull(
+        FileAction("Download upscaled") { viewModel.downloadUpscaled(path) }
+            .takeIf { state.capabilities?.downloads == true },
+        watchedAction(viewModel, state, serverHistoryKey(state.historyScope, path)),
+    )
+
+internal fun watchedAction(viewModel: RelayViewModel, state: RelayUiState, key: String) =
+    FileAction(if (state.playbackProgress[key].isWatched) "Mark unwatched" else "Mark watched") {
+        viewModel.markWatched(key)
+    }
+
 /** Secondary-styled history line, rendered only when there is history. */
 @Composable
-private fun PlaybackHistoryText(progress: PlaybackProgress?) {
+internal fun PlaybackHistoryText(progress: PlaybackProgress?) {
     val label = playbackHistoryLabel(progress) ?: return
     Text(
         label,
@@ -755,9 +812,11 @@ private fun LibraryList(viewModel: RelayViewModel, state: RelayUiState, modifier
                     progress = state.playbackProgress[serverHistoryKey(state.historyScope, node.path)],
                     selected = state.selectedLibraryNode?.path == node.path,
                     enabled = !state.busy && !state.libraryLoading,
-                    onMarkWatched = if (node.type == LibraryNode.Type.FILE) {
-                        { viewModel.markWatched(serverHistoryKey(state.historyScope, node.path)) }
-                    } else null,
+                    actions = if (node.type == LibraryNode.Type.FILE) {
+                        serverFileActions(viewModel, state, node.path)
+                    } else {
+                        emptyList()
+                    },
                 ) {
                     if (node.type == LibraryNode.Type.DIRECTORY) viewModel.openDirectory(node)
                     else viewModel.selectLibraryNode(node)
@@ -871,7 +930,7 @@ private fun ConnectPanel(viewModel: RelayViewModel, state: RelayUiState) {
 }
 
 @Composable
-private fun DestinationHeader(
+internal fun DestinationHeader(
     title: String,
     subtitle: String,
     action: @Composable () -> Unit = {},
@@ -977,7 +1036,7 @@ private fun PairingForm(viewModel: RelayViewModel, state: RelayUiState) {
 }
 
 @Composable
-private fun InlineError(message: String, onDismiss: () -> Unit) {
+internal fun InlineError(message: String, onDismiss: () -> Unit) {
     Card(
         // Announced when it appears: it is usually the answer to something
         // the user just pressed.
@@ -997,12 +1056,13 @@ private fun LibraryItem(
     progress: PlaybackProgress?,
     selected: Boolean,
     enabled: Boolean,
-    onMarkWatched: (() -> Unit)?,
+    actions: List<FileAction>,
     onClick: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth()
-            .fileCardClicks(enabled = enabled, onLongClick = onMarkWatched, onClick = onClick),
+    FileCard(
+        actions = actions,
+        enabled = enabled,
+        onClick = onClick,
         colors = CardDefaults.cardColors(
             containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer
             else MaterialTheme.colorScheme.surfaceVariant,
@@ -1085,11 +1145,9 @@ private fun RecentDestination(viewModel: RelayViewModel, state: RelayUiState) {
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.recentPaths, key = { it }) { path ->
-                    Card(
-                        Modifier.fillMaxWidth().fileCardClicks(
-                            enabled = true,
-                            onLongClick = { viewModel.markWatched(serverHistoryKey(state.historyScope, path)) },
-                        ) { viewModel.openRecent(path) },
+                    FileCard(
+                        actions = serverFileActions(viewModel, state, path),
+                        onClick = { viewModel.openRecent(path) },
                     ) {
                         Column(Modifier.padding(18.dp)) {
                             Text(path.substringAfterLast('/'), style = MaterialTheme.typography.titleMedium)
@@ -1251,6 +1309,7 @@ private fun SettingsDestination(viewModel: RelayViewModel, state: RelayUiState) 
                     VideoSyncPreferenceControls(viewModel, state)
                 }
             }
+            item { SettingsSection("Downloads") { DownloadsFolderSetting(viewModel, state) } }
             item { BackupSection(viewModel, state) }
         }
     }
@@ -1559,7 +1618,7 @@ private fun PlaceholderDestination(title: String, body: String) {
 }
 
 @Composable
-private fun PlaceholderCard(body: String) {
+internal fun PlaceholderCard(body: String) {
     Card(Modifier.fillMaxWidth()) {
         Text(body, Modifier.padding(24.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -1798,12 +1857,13 @@ private fun PlayerScreen(
                 state.error != null -> PlayerError(
                     message = state.error,
                     onBack = viewModel::closePlayback,
-                    onRetry = viewModel::retry,
+                    // A download has no connection to make again.
+                    onRetry = if (state.playingDownload == null) viewModel::retry else null,
                     canFallback = state.localPlayback && !state.directLocalFallback,
                     onFallback = viewModel::playLocalFallback,
                 )
                 state.endpoint == null && !state.directLocalFallback -> LoadingOverlay(
-                    label = "Preparing ${state.qualityTier}…",
+                    label = if (state.playingDownload != null) "Opening…" else "Preparing ${state.qualityTier}…",
                     // session_progress keepalive text, e.g. a first-use TensorRT
                     // engine build that runs for minutes.
                     detail = seekProgressDetail(state) ?: state.openingProgress,
@@ -1998,7 +2058,7 @@ private fun PlayerChrome(
     onFocusChange: (Boolean) -> Unit,
     onLock: () -> Unit,
 ) {
-    val chapters = state.session?.chapters.orEmpty()
+    val chapters = state.chapters
     val currentChapter = chapters.lastOrNull { it.startSeconds <= position }
     val compactActions = windowWidthDp() < 900
     val barSide = if (compactActions) 8.dp else 24.dp
@@ -2545,7 +2605,7 @@ private fun TrackSheet(viewModel: RelayViewModel, state: RelayUiState, onDismiss
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChapterSheet(viewModel: RelayViewModel, state: RelayUiState, onDismiss: () -> Unit) {
-    val chapters = state.session?.chapters.orEmpty()
+    val chapters = state.chapters
     val position = state.seekPreviewSeconds ?: state.userPositionSeconds()
     val currentIndex = chapters.indexOfLast { it.startSeconds <= position }
     PlayerSheet(onDismiss) {
@@ -2672,8 +2732,12 @@ private fun PlaybackSettingsSheet(viewModel: RelayViewModel, state: RelayUiState
         ) {
             Text("Playback settings", style = MaterialTheme.typography.headlineSmall)
             Text(
-                if (state.directLocalFallback) "Player preferences apply to the original video."
-                else "Quality, framing, and filter changes restart this video at the current position.",
+                when {
+                    state.playingDownload != null ->
+                        "This video was upscaled when it was downloaded. These preferences are the player's."
+                    state.directLocalFallback -> "Player preferences apply to the original video."
+                    else -> "Quality, framing, and filter changes restart this video at the current position."
+                },
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(16.dp))
@@ -2709,6 +2773,7 @@ private fun PlaybackSettingsSheet(viewModel: RelayViewModel, state: RelayUiState
                     }
                 }
             }
+            if (state.playingDownload?.color?.isHdr == true) HdrOutputToggle(viewModel, state)
             SettingToggle("GPU deband", state.debandEnabled, viewModel::setDebandEnabled)
             SettingToggle("Touch gestures", state.gesturesEnabled, viewModel::setGesturesEnabled)
             SettingToggle("Diagnostic overlay", state.diagnosticsVisible, viewModel::setDiagnosticsVisible)
@@ -2807,7 +2872,7 @@ private fun ReconnectOverlay(
 private fun PlayerError(
     message: String,
     onBack: () -> Unit,
-    onRetry: () -> Unit,
+    onRetry: (() -> Unit)?,
     canFallback: Boolean,
     onFallback: () -> Unit,
 ) {
@@ -2826,11 +2891,11 @@ private fun PlayerError(
                 Text(message, textAlign = TextAlign.Center)
                 Spacer(Modifier.height(24.dp))
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedButton(onClick = onBack) { Text("Back to library") }
+                    OutlinedButton(onClick = onBack) { Text(if (onRetry == null) "Back" else "Back to library") }
                     if (canFallback) {
                         OutlinedButton(onClick = onFallback) { Text("Play original") }
                     }
-                    Button(onClick = onRetry) { Text("Reconnect") }
+                    onRetry?.let { Button(onClick = it) { Text("Reconnect") } }
                 }
             }
         }

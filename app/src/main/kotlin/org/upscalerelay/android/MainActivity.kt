@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Point
 import android.graphics.drawable.Icon
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
@@ -145,6 +146,9 @@ class MainActivity : ComponentActivity() {
         getSystemService(DisplayManager::class.java)?.registerDisplayListener(displayListener, mainHandler)
         reportDisplayHdr()
         reportPlayerWindow()
+        reportFullScreenSize()
+        // Not again when Android brings a closed app back with its last Intent.
+        if (savedInstanceState == null) follow(intent)
         setContent { RelayApp(viewModel, inPictureInPicture) }
         lifecycleScope.launch {
             viewModel.ui.collectLatest { state ->
@@ -153,14 +157,36 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        follow(intent)
+    }
+
+    private fun follow(intent: Intent) {
+        if (intent.action == DownloadService.ACTION_SHOW_DOWNLOADS) viewModel.showDownloads()
+    }
+
     override fun onResume() {
         super.onResume()
         reportDisplayHdr()
+        reportFullScreenSize()
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         reportDisplayHdr()
+        reportFullScreenSize()
+    }
+
+    /** The whole display, whatever part of it the window has: downloads are made for it. */
+    private fun reportFullScreenSize() {
+        val size = if (Build.VERSION.SDK_INT >= 30) {
+            windowManager.maximumWindowMetrics.bounds.run { Point(width(), height()) }
+        } else {
+            @Suppress("DEPRECATION")
+            Point().also { windowManager.defaultDisplay.getRealSize(it) }
+        }
+        viewModel.updateFullScreenSize(size.x, size.y)
     }
 
     /** What this Activity's display can show as HDR, for the ViewModel. */
@@ -189,8 +215,10 @@ class MainActivity : ComponentActivity() {
         val videoActive = state.playingPath != null && state.error == null &&
             state.reconnecting == null
         val session = state.session
+        val download = state.playingDownload
         when {
             state.playingPath == null -> pipPictureSize = DEFAULT_PIP_SIZE
+            download != null -> pipPictureSize = (download.width ?: 16) to (download.height ?: 9)
             session != null -> pipPictureSize = session.downlinkWidth to session.downlinkHeight
         }
         val (width, height) = pipPictureSize
