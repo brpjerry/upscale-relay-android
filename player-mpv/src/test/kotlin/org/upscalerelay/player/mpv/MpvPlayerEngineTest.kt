@@ -48,6 +48,16 @@ class MpvPlayerEngineTest {
         assertEquals(true, relayLoadOptions().contains("pause=yes"))
     }
 
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a file loaded again keeps the tracks chosen for it`() {
+        assertEquals("start=12.5,pause=no", directLoadOptions(12.5, paused = false))
+        assertEquals(
+            "start=0.0,pause=yes,aid=2,sid=no",
+            directLoadOptions(0.0, paused = true, audio = TrackChoice(2), subtitle = TrackChoice(null)),
+        )
+    }
+
     @Test
     fun `forwarded mpv log lines have media URLs redacted`() {
         assertEquals(

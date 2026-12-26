@@ -194,12 +194,21 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
         loadOn(request.output, load)
     }
 
-    fun loadDirect(url: String, startSeconds: Double = 0.0) = synchronized(lock) {
+    /**
+     * Plays a complete file on this device. [output] is PQ only for a file
+     * that is HDR, on a display that shows it. After [prepareReload] it is the
+     * same file once more: the tracks chosen for it stay.
+     */
+    fun loadDirect(
+        url: String,
+        startSeconds: Double = 0.0,
+        output: VideoOutput = VideoOutput.Sdr,
+    ) = synchronized(lock) {
         check(initialized && !closed) { "The video player is not running." }
         require(url.startsWith("http://127.0.0.1:")) { "direct local input must use the private HTTP bridge" }
         val request = MpvLoadRequest(url, null, startSeconds.coerceAtLeast(0.0))
         mutableState.value = MpvPlaybackState.LOADING
-        loadOn(VideoOutput.Sdr, request)
+        loadOn(output, request)
     }
 
     /**
@@ -483,6 +492,16 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
 
     fun trackSnapshot(): List<MpvTrack> = synchronized(lock) { trackSnapshotLocked() }
 
+    /** The chapters mpv found in the file: those of a direct load, as an epoch carries none. */
+    fun chapterSnapshot(): List<MpvChapter> = synchronized(lock) {
+        if (!initialized || closed) return@synchronized emptyList()
+        val count = MPVLib.getPropertyInt("chapter-list/count") ?: return@synchronized emptyList()
+        (0 until count).mapNotNull { index ->
+            val start = MPVLib.getPropertyDouble("chapter-list/$index/time") ?: return@mapNotNull null
+            MpvChapter(start, MPVLib.getPropertyString("chapter-list/$index/title").orEmpty())
+        }
+    }
+
     private fun trackSnapshotLocked(): List<MpvTrack> {
         if (!initialized || closed) return emptyList()
         val count = MPVLib.getPropertyInt("track-list/count") ?: return emptyList()
@@ -691,7 +710,12 @@ class MpvPlayerEngine(context: Context) : MPVLib.EventObserver, MPVLib.LogObserv
                 MPVLib.setPropertyString("aid", "auto")
                 MPVLib.setPropertyString("sid", "auto")
                 if (request.relayLoad != null) relayLoadOptions()
-                else "start=${request.startSeconds ?: 0.0},pause=${if (callerPaused) "yes" else "no"}"
+                else directLoadOptions(
+                    startSeconds = request.startSeconds ?: 0.0,
+                    paused = callerPaused,
+                    audio = if (audioChoiceMade) TrackChoice(chosenAudio?.priorId) else null,
+                    subtitle = if (subtitleChoiceMade) TrackChoice(chosenSubtitle?.priorId) else null,
+                )
             }
             MPVLib.command(arrayOf("loadfile", request.localUrl, "replace", "-1", options))
         }
@@ -1190,6 +1214,28 @@ data class RelayLoad(
  * attachExternalMedia lifts the pause once the tracks are in place.
  */
 internal fun relayLoadOptions(): String = "network-timeout=0,pause=yes"
+
+/** A track the user chose, or with a null [id] that they want none. */
+internal data class TrackChoice(val id: Int?)
+
+/**
+ * The whole file is there, so mpv can be told everything up front. A reload
+ * opens the same file, where a track keeps its number.
+ */
+internal fun directLoadOptions(
+    startSeconds: Double,
+    paused: Boolean,
+    audio: TrackChoice? = null,
+    subtitle: TrackChoice? = null,
+): String = listOfNotNull(
+    "start=$startSeconds",
+    "pause=${if (paused) "yes" else "no"}",
+    audio?.let { "aid=${it.id ?: "no"}" },
+    subtitle?.let { "sid=${it.id ?: "no"}" },
+).joinToString(",")
+
+/** A chapter mark of the file playing. */
+data class MpvChapter(val startSeconds: Double, val title: String)
 
 data class MpvTrack(
     val id: Int,
