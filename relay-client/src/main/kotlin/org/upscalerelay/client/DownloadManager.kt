@@ -1,0 +1,524 @@
+package org.upscalerelay.client
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import org.upscalerelay.protocol.DownloadJob
+import org.upscalerelay.protocol.DownloadJobState
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** How often and how long the [DownloadManager] tries. */
+data class DownloadPace(
+    val pollMillis: Long = 2_000,
+    /** Between tries at a server that does not answer; doubles up to [maxRetryMillis]. */
+    val retryMillis: Long = 2_000,
+    val maxRetryMillis: Long = 30_000,
+    /** [DownloadManager.run] ends once every server it needs was out of reach for this long. */
+    val giveUpMillis: Long = 10 * 60_000,
+)
+
+/**
+ * The downloads of this device: what the user asked for, how far it is, and
+ * the work itself. The server makes one file after the other, and each is
+ * fetched while it grows.
+ *
+ * Nothing moves except inside [run], which the caller keeps alive as long as
+ * the system lets it. It may be cut off anywhere: the list on disk says what
+ * was asked for, and the file itself how much of it is there.
+ *
+ * [credentialFor] is asked with the host and port a request goes to, and its
+ * answer is sent there only.
+ */
+class DownloadManager(
+    private val listFile: DownloadListFile,
+    private val storage: DownloadStorage,
+    private val credentialFor: (host: String, port: Int) -> ServerCredential?,
+    private val log: (String) -> Unit = {},
+    private val pace: DownloadPace = DownloadPace(),
+) {
+    private val list = MutableStateFlow<List<Download>>(emptyList())
+
+    /** In the order the user asked for them. Empty until [load]. */
+    val downloads: StateFlow<List<Download>> = list.asStateFlow()
+
+    /** Jobs their servers still have to be told to forget. Guarded by [saving]. */
+    private var released = emptyList<ReleasedJob>()
+    private val saving = Any()
+    private var saveFailed = false
+
+    private val loading = Mutex()
+    private var loaded = false
+    private val editing = Mutex()
+    private val running = Mutex()
+
+    /** The work on each download, by its id. */
+    private val followers = ConcurrentHashMap<String, Job>()
+
+    /** Servers that do not answer, and since when (nanoTime). */
+    private val outOfReach = ConcurrentHashMap<DownloadServer, Long>()
+    private val wakeUps = MutableStateFlow(0)
+
+    suspend fun load() = loading.withLock {
+        if (loaded) return@withLock
+        val contents = withContext(Dispatchers.IO) { listFile.read() }
+        synchronized(saving) { released = contents.released }
+        list.value = contents.downloads
+        loaded = true
+    }
+
+    /**
+     * Wants the video at [path] of the server at [host]:[port], made as
+     * [request] ([downloadRequest]) says. False when the same is in the list
+     * already; one that failed, or whose file is gone, starts over instead.
+     */
+    suspend fun add(host: String, port: Int, path: String, request: JsonObject, historyKey: String): Boolean {
+        load()
+        return editing.withLock {
+            val same = list.value.find {
+                it.host.equals(host, ignoreCase = true) && it.port == port && it.request == request
+            }
+            when {
+                same == null -> Unit
+                same.state == DownloadState.FAILED -> {
+                    startOver(same.id)
+                    return@withLock true
+                }
+                same.state == DownloadState.DONE && !withContext(Dispatchers.IO) { storage.exists(same.file!!) } ->
+                    list.update { all -> all.filter { it.id != same.id } }
+                else -> return@withLock false
+            }
+            val download = Download(
+                id = newId(),
+                host = host,
+                port = port,
+                path = path,
+                request = request,
+                requestId = newId(),
+                historyKey = historyKey,
+                name = downloadFileName("", path),
+            )
+            list.update { it + download }
+            save()
+            log("asked for '${download.name}' (${download.model}, ${download.qualityTier})")
+            true
+        }
+    }
+
+    /** Takes up a failed download again: where it stopped if the server still has its file. */
+    suspend fun retry(id: String) {
+        load()
+        editing.withLock { startOver(id) }
+    }
+
+    private suspend fun startOver(id: String) {
+        change(id) {
+            if (it.state != DownloadState.FAILED) return@change it
+            it.copy(
+                state = DownloadState.WAITING,
+                error = null,
+                requestId = if (it.jobId == null) newId() else it.requestId,
+            )
+        }
+    }
+
+    /**
+     * Takes a download out of the list with whatever there is of its file, and
+     * cancels it on its server. False when the file could not be deleted.
+     */
+    suspend fun remove(id: String): Boolean {
+        load()
+        val gone = list.getAndUpdate { all -> all.filter { it.id != id } }.find { it.id == id } ?: return true
+        save()
+        // Whatever it still finishes finds no entry and is cleaned up there.
+        followers.remove(id)?.cancelAndJoin()
+        val deleted = withContext(Dispatchers.IO) {
+            listOfNotNull(gone.partial, gone.file).map(storage::delete).all { it }
+        }
+        gone.jobId?.let { release(gone.server, it) }
+        return deleted
+    }
+
+    /** Tries servers that did not answer again now, such as when one is known to be back. */
+    fun wake() {
+        outOfReach.clear()
+        wakeUps.update { it + 1 }
+    }
+
+    /** Tells servers about files they no longer need to keep, as far as they answer. */
+    suspend fun releaseJobs() {
+        load()
+        val waiting = synchronized(saving) { released }
+        val silent = HashSet<DownloadServer>()
+        for (job in waiting) if (job.server !in silent && !tellReleased(job)) silent += job.server
+    }
+
+    /**
+     * Works on everything pending. Returns when nothing is left to do, or
+     * when no server it needs has answered for [DownloadPace.giveUpMillis].
+     */
+    suspend fun run() = running.withLock {
+        load()
+        outOfReach.clear()
+        try {
+            withContext(Dispatchers.IO) { work() }
+        } finally {
+            // Nothing moves from here on, and nothing should look as if it did.
+            list.update { all ->
+                all.map { if (it.isPending) it.copy(state = DownloadState.WAITING, secondsLeft = null) else it }
+            }
+        }
+    }
+
+    private suspend fun work(): Unit = coroutineScope {
+        launch { releaseJobs() }
+        while (true) {
+            val pending = list.value.filter { it.isPending }
+            if (pending.isEmpty()) return@coroutineScope // and what still runs tells the servers
+            if (pending.all { isGivenUp(it.server) }) {
+                log("no answer from the server; downloads wait")
+                break
+            }
+            for (download in pending) {
+                if (followers[download.id]?.isActive != true) {
+                    followers[download.id] = launch { follow(download.id) }
+                }
+            }
+            val ids = pending.map { it.id }
+            withTimeoutOrNull(minOf(LOOK_AROUND_MILLIS, pace.giveUpMillis)) {
+                list.first { all -> all.filter { it.isPending }.map { it.id } != ids }
+            }
+        }
+        coroutineContext.cancelChildren()
+    }
+
+    private fun isGivenUp(server: DownloadServer): Boolean =
+        outOfReach[server]?.let { System.nanoTime() - it >= pace.giveUpMillis * 1_000_000 } == true
+
+    /** Sees one download through. */
+    private suspend fun follow(id: String) {
+        var retryMillis = pace.retryMillis
+        val speed = TransferSpeed()
+        while (true) {
+            val download = find(id)?.takeIf { it.isPending } ?: return
+            val asked = System.nanoTime()
+            val waitFor: String = try {
+                if (step(download, speed)) return
+                retryMillis = pace.retryMillis
+                delay(pace.pollMillis - (System.nanoTime() - asked) / 1_000_000)
+                continue
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: DownloadStorageException) {
+                log("cannot store '${download.name}': ${error.cause ?: error.message}")
+                return fail(id, error.message.orEmpty())
+            } catch (_: UnknownDownloadException) {
+                log("the server no longer knows '${download.name}'; asking again")
+                forgetJob(id)
+                delay(pace.pollMillis)
+                continue
+            } catch (error: PairingRequiredException) {
+                return fail(id, "${error.message} Connect to it and pair this device, then try again.")
+            } catch (error: RelayServerException) {
+                if (error.code != "server_restart_required") return fail(id, error.serverMessage)
+                "The server has to be restarted."
+            } catch (error: RelayHttpStatusException) {
+                if (error.status < 500) {
+                    return fail(id, "The server does not take downloads (HTTP ${error.status}).")
+                }
+                "The server cannot answer right now."
+            } catch (error: IOException) {
+                "The server cannot be reached."
+            } catch (error: RuntimeException) {
+                log("'${download.name}' failed: $error")
+                return fail(id, "The server's answer about this download could not be used.")
+            }
+            outOfReach.putIfAbsent(download.server, System.nanoTime())
+            change(id, save = false) { it.copy(state = DownloadState.WAITING, secondsLeft = null, note = waitFor) }
+            withTimeoutOrNull(retryMillis) { wakeUps.drop(1).first() }
+            retryMillis = (retryMillis * 2).coerceAtMost(pace.maxRetryMillis)
+        }
+    }
+
+    /** Asks how the job is and fetches what there is of its file. True when the download needs nothing more. */
+    private suspend fun step(download: Download, speed: TransferSpeed): Boolean {
+        if (download.jobId == null) awaitTurn(download)
+        val client = clientFor(download.server)
+        val asked = System.nanoTime()
+        val job = download.jobId?.let { client.job(it) } ?: post(client, download)
+        outOfReach.remove(download.server)
+        val known = download.copy(
+            durationSeconds = job.durationSeconds ?: download.durationSeconds,
+            width = job.width ?: download.width,
+            height = job.height ?: download.height,
+            color = job.color ?: download.color,
+            size = job.size ?: download.size,
+            // Only a file that does not exist yet can still change its name.
+            name = if (download.partial == null) downloadFileName(job.fileName, download.path) else download.name,
+        )
+        fun learned(it: Download) = it.copy(
+            durationSeconds = known.durationSeconds, width = known.width, height = known.height,
+            color = known.color, size = known.size, name = known.name,
+        )
+        change(download.id, save = known != download) { learned(it).copy(note = job.message) }
+        if (job.state == DownloadJobState.FAILED) {
+            log("the server failed to make '${known.name}': ${job.error}")
+            dropPartial(download.id)
+            change(download.id) { it.copy(jobId = null) }
+            fail(download.id, job.error ?: "The server could not make this video.")
+            release(download.server, job.id)
+            return true
+        }
+        if (job.available == 0L) {
+            show(download.id, job, 0, speed)
+            return false
+        }
+        val file = openPartial(download.id, known.name) ?: return true
+        val complete = file.use { fetch(client, download.id, job, it, speed, until = asked + pace.pollMillis * 1_000_000) }
+        if (!complete) return false
+        finish(client, download, known.name, job)
+        return true
+    }
+
+    /** The server makes the files in the order they are asked for, and that is the order of the list. */
+    private suspend fun awaitTurn(download: Download) {
+        list.first { all ->
+            all.takeWhile { it.id != download.id }
+                .none { it.isPending && it.jobId == null && it.server == download.server }
+        }
+    }
+
+    private suspend fun post(client: DownloadClient, download: Download): DownloadJob {
+        // Not cut off halfway: a download cancelled in this moment still has to learn which job to take back.
+        val job = withContext(NonCancellable) {
+            client.post(JsonObject(download.request + ("request_id" to JsonPrimitive(download.requestId)))).also { job ->
+                if (!change(download.id) { it.copy(jobId = job.id) }) release(download.server, job.id)
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        return job
+    }
+
+    private fun clientFor(server: DownloadServer) =
+        DownloadClient(server.host, server.port, credentialFor(server.host, server.port))
+
+    /** The download's file, a new one if there is none; null when the user no longer wants it. */
+    private fun openPartial(id: String, name: String): DownloadFile? {
+        find(id)?.partial?.let(storage::open)?.let { return it }
+        val created = storage.create(name)
+        if (!change(id) { it.copy(partial = created) }) {
+            storage.delete(created)
+            return null
+        }
+        return storage.open(created) ?: throw DownloadStorageException("The download could not be saved to its folder.")
+    }
+
+    /**
+     * Appends what the server has more of, for as long as [until] (nanoTime)
+     * at the least, then asks it again. True once the whole file is here,
+     * with its start as the server wrote it last.
+     */
+    private suspend fun fetch(
+        client: DownloadClient,
+        id: String,
+        job: DownloadJob,
+        file: DownloadFile,
+        speed: TransferSpeed,
+        until: Long,
+    ): Boolean {
+        var have = file.length
+        if (job.size != null && have > job.size!!) {
+            // Not this file's bytes, whatever they are.
+            dropPartial(id)
+            return false
+        }
+        show(id, job, have, speed)
+        var shown = System.nanoTime()
+        while (have < job.available) {
+            val began = System.nanoTime()
+            val before = have
+            val last = minOf(job.available, have + SLICE_BYTES) - 1
+            client.fetch(job.id, have, last) { bytes, count ->
+                file.write(have, ByteBuffer.wrap(bytes, 0, count))
+                have += count
+                val now = System.nanoTime()
+                if (now - shown >= SHOW_NANOS) {
+                    shown = now
+                    show(id, job, have, speed)
+                }
+            }
+            speed.add(have - before, System.nanoTime() - began)
+            if (have == before) break
+            if (System.nanoTime() >= until) break
+        }
+        show(id, job, have, speed)
+        if (job.state != DownloadJobState.READY || have != job.size) return false
+        val head = job.headSize ?: 0
+        if (head > 0) {
+            var at = 0L
+            client.fetch(job.id, 0, head - 1) { bytes, count ->
+                file.write(at, ByteBuffer.wrap(bytes, 0, count))
+                at += count
+            }
+            if (at != head) throw IOException("the start of the file ended early")
+        }
+        file.sync()
+        return file.length == job.size
+    }
+
+    private suspend fun finish(client: DownloadClient, download: Download, name: String, job: DownloadJob) {
+        val partial = find(download.id)?.partial ?: return
+        val saved = storage.finish(partial, name)
+        val released = ReleasedJob(download.server, job.id, System.currentTimeMillis())
+        synchronized(saving) { this.released += released }
+        val wanted = change(download.id) {
+            it.copy(
+                state = DownloadState.DONE, file = saved.file, name = saved.name, partial = null, jobId = null,
+                progress = null, secondsLeft = null, note = null,
+            )
+        }
+        if (!wanted) storage.delete(saved.file)
+        log("downloaded '${saved.name}' (${job.size} bytes)")
+        tellReleased(released, client)
+    }
+
+    /** One number for both halves, and the longer of their two times. */
+    private fun show(id: String, job: DownloadJob, have: Long, speed: TransferSpeed) {
+        val made = job.progress ?: 0.0
+        val expected = job.size?.toDouble()
+            ?: (job.available / made).takeIf { made >= ENOUGH_TO_GUESS && job.available > 0 }
+        val state = when (job.state) {
+            DownloadJobState.READY -> DownloadState.FINISHING
+            DownloadJobState.RENDERING -> DownloadState.DOWNLOADING
+            else -> DownloadState.WAITING
+        }
+        val transferSeconds = expected?.let { speed.secondsFor(it - have) }
+        change(id, save = false) {
+            it.copy(
+                state = state,
+                progress = expected?.let { size -> (have / size).coerceIn(0.0, 1.0) } ?: job.progress?.let { 0.0 },
+                secondsLeft = when (job.state) {
+                    DownloadJobState.READY -> transferSeconds
+                    DownloadJobState.RENDERING -> job.etaSeconds?.let { eta -> maxOf(eta, transferSeconds ?: 0.0) }
+                    else -> null
+                },
+            )
+        }
+    }
+
+    private fun fail(id: String, reason: String) {
+        change(id) {
+            it.copy(state = DownloadState.FAILED, error = reason, progress = null, secondsLeft = null, note = null)
+        }
+    }
+
+    /** The job is gone, and its bytes with it: another job's file is another file. */
+    private fun forgetJob(id: String) {
+        dropPartial(id)
+        change(id) { it.copy(jobId = null, requestId = newId(), size = null, progress = null) }
+    }
+
+    private fun dropPartial(id: String) {
+        find(id)?.partial?.let(storage::delete)
+        change(id) { it.copy(partial = null) }
+    }
+
+    /** Has [server] forget the job, now or whenever it next answers. */
+    private suspend fun release(server: DownloadServer, jobId: String) {
+        val job = ReleasedJob(server, jobId, System.currentTimeMillis())
+        synchronized(saving) { released += job }
+        save()
+        tellReleased(job)
+    }
+
+    /** False when the server did not answer. */
+    private suspend fun tellReleased(
+        job: ReleasedJob,
+        client: DownloadClient = clientFor(job.server),
+    ): Boolean {
+        val answered = try {
+            client.delete(job.jobId)
+            true
+        } catch (_: IOException) {
+            false
+        }
+        // The server gives a file nobody fetches up by itself after this long.
+        val stale = System.currentTimeMillis() - job.since > SERVER_KEEPS_MILLIS
+        if (answered || stale) {
+            synchronized(saving) { released = released.filter { it.jobId != job.jobId } }
+            save()
+        }
+        return answered
+    }
+
+    private fun find(id: String): Download? = list.value.find { it.id == id }
+
+    /** Changes one entry; false when the user has removed it. */
+    private fun change(id: String, save: Boolean = true, how: (Download) -> Download): Boolean {
+        val found = list.getAndUpdate { all -> all.map { if (it.id == id) how(it) else it } }.any { it.id == id }
+        if (found && save) save()
+        return found
+    }
+
+    private fun save() = synchronized(saving) {
+        try {
+            listFile.write(DownloadListFile.Contents(list.value, released))
+            saveFailed = false
+        } catch (error: IOException) {
+            // The downloads go on. After a restart the list is as it was last saved.
+            if (!saveFailed) log("the list of downloads could not be saved: ${error.message}")
+            saveFailed = true
+        }
+    }
+
+    private fun newId(): String = UUID.randomUUID().toString().replace("-", "")
+
+    private companion object {
+        const val LOOK_AROUND_MILLIS = 1_000L
+
+        /** Short enough to hear from the server in between, even over slow Wi-Fi. */
+        const val SLICE_BYTES = 32L * 1024 * 1024
+        const val SHOW_NANOS = 500_000_000L
+
+        /** Before this much of a video is made, its size so far says little about the whole. */
+        const val ENOUGH_TO_GUESS = 0.01
+        const val SERVER_KEEPS_MILLIS = 48L * 60 * 60 * 1000
+    }
+}
+
+/** How fast bytes come while they come: waiting for the server to make more does not count. */
+private class TransferSpeed {
+    private var bytesPerSecond = 0.0
+
+    fun add(bytes: Long, nanos: Long) {
+        // A handful of bytes measures the request, not the network.
+        if (bytes < 256 * 1024 || nanos <= 0) return
+        val now = bytes * 1e9 / nanos
+        bytesPerSecond = if (bytesPerSecond == 0.0) now else bytesPerSecond * 0.7 + now * 0.3
+    }
+
+    fun secondsFor(bytes: Double): Double? = if (bytesPerSecond > 0) (bytes / bytesPerSecond).coerceAtLeast(0.0) else null
+}
