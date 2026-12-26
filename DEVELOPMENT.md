@@ -30,6 +30,10 @@ Ultra:
 Pairing with a server that lets in paired devices only was added in December
 2026. It was checked in an Android 16 tablet emulator, not yet on a tablet.
 
+Upscaled downloads were added in December 2026. The engine was checked against
+a real server on a PC; the app's side (service, picked folders, playback) has
+not been on a device yet.
+
 ## Verification workflow (server source)
 
 1. Connect to the server control host and browse its advertised library.
@@ -59,6 +63,24 @@ Pairing with a server that lets in paired devices only was added in December
    socket.
 4. Interrupt the relay session and choose **Play original**. Direct local
    playback resumes near the current position without another picker.
+
+## Verification workflow (downloads)
+
+1. Long-press a video of the server and choose **Download upscaled**. The
+   Downloads tab and the notification show the same progress, and bytes come
+   while the server still renders.
+2. Turn Wi-Fi off and on, swipe the app away and reopen it, and restart the
+   server: the file goes on where it stopped (a server that forgot the job
+   starts it over).
+3. Leave it with the screen off for longer than ten minutes.
+4. Play the finished file in airplane mode: tracks, chapters, seeks, resume
+   position, and HDR for an HDR source.
+5. Repeat with a folder picked in Settings, on the device and on an SD card.
+
+The engine alone runs against a real server from a JVM test: start
+`relay-server --library DIR --downloads-dir DIR --port N --ep cpu` on
+loopback, choose the `passthrough` model, and drive a `DownloadManager` with a
+`FileDownloadStorage` as `DownloadManagerTest` does.
 
 ## Device regression tests
 

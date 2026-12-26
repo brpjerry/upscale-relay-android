@@ -761,7 +761,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // sound with it. onStart asks again.
             if (!appInForeground || closingJob?.isActive == true) return@launch
             val state = mutableUi.value
-            if (state.directLocalFallback || !playback.ready || state.playerState == MpvPlaybackState.ENDED) return@launch
+            if (state.playsWithoutRelay || !playback.ready || state.playerState == MpvPlaybackState.ENDED) return@launch
             val origin = activeOrigin ?: return@launch
             if (streamOpenedWith?.let(state::playerOutgrew) != true) return@launch
             restartActiveSession(origin, "a larger player", "Loading a larger picture")
@@ -2695,7 +2695,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (reconnectExhausted) return pendingFailure != null
         val state = mutableUi.value
         val origin = activeOrigin ?: return false
-        if (state.directLocalFallback) return false
+        if (state.playsWithoutRelay) return false
         if (!failure.kind.recoverable || state.playingPath == null) return false
         beginAutoResume(origin, failure)
         return true
@@ -2831,7 +2831,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val origin = activeOrigin ?: return false
         val failure = pendingFailure ?: return false
         val state = mutableUi.value
-        if (state.playingPath == null || state.directLocalFallback) return false
+        if (state.playingPath == null || state.playsWithoutRelay) return false
         pendingFailure = null
         reconnectExhausted = false
         AppLog.i(TAG, "reconnecting playback ($trigger)")
@@ -3029,7 +3029,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private fun maybeRestartActiveSession() {
         val origin = activeOrigin ?: return
         val state = mutableUi.value
-        if (state.playingPath == null || state.directLocalFallback || closingJob?.isActive == true) return
+        if (state.playingPath == null || state.playsWithoutRelay || closingJob?.isActive == true) return
         // A reconnect that failed out of sight is left to the next foreground
         // (resumePendingPlayback), which reads the settings chosen by then; a
         // restart now would only fail into an error nobody is looking at.
@@ -4399,6 +4399,10 @@ internal fun RelayUiState.userPositionSeconds(): Double =
 
 internal val RelayUiState.chapters: List<ChapterInfo>
     get() = session?.chapters ?: fileChapters
+
+/** Whether no relay stream carries what is played, nor will: there is nothing to reconnect or restart. */
+internal val RelayUiState.playsWithoutRelay: Boolean
+    get() = directLocalFallback || playingDownload != null
 
 /** Whether the player can go on to another file: only the original after a failed relay has nothing to open one with. */
 internal val RelayUiState.canChangeFile: Boolean

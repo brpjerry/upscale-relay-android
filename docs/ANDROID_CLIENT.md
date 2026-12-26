@@ -445,7 +445,8 @@ Phase 3 is implemented and device-tested on the Galaxy Tab S9 Ultra. The
 diagnostic launch screen has been replaced by the tablet product shell while
 the Phase 2 protocol, epoch, and libmpv paths remain unchanged.
 
-- A Material 3 navigation rail exposes Server, Local, Recent, and Settings.
+- A Material 3 navigation rail exposes Server, Local, Recent, and Settings
+  (and Downloads since December 2026).
   Server browsing uses a tablet list/detail layout; Local now opens the Phase 4
   Android document-picker and persisted-recent workflow.
 - DataStore persists host/port, autoconnect, selected model, Android HEVC choice,
