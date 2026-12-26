@@ -130,8 +130,12 @@ class DownloadManagerTest {
         val manager = manager()
         manager.want("One.mkv")
         manager.start()
-        server.awaitJob("One.mkv").grow(FakeVideo(size = 400_000, head = 100), 250_000)
+        server.awaitJob("One.mkv").run {
+            hdr = true
+            grow(FakeVideo(size = 400_000, head = 100), 250_000)
+        }
         await("the first part") { partial("One.mkv").length() == 250_000L }
+        assertEquals(true, manager.only().color?.isHdr)
 
         server.restart()
         val again = server.awaitJob("One.mkv")
@@ -139,6 +143,7 @@ class DownloadManagerTest {
         again.finish(video)
         val done = manager.await { it.state == DownloadState.DONE }
         assertArrayEquals(video.bytes, File(done.file!!).readBytes())
+        assertNull("nor what was known of them", done.color)
         assertEquals("one file, not two", listOf("One.mkv"), folder.list()!!.toList())
         assertEquals(2, server.posts.size)
         assertNotEquals("a new request", server.posts[0].requestId, server.posts[1].requestId)
@@ -352,13 +357,36 @@ class DownloadManagerTest {
         server.away = true
         val manager = manager()
         manager.want("One.mkv")
+        val looks = scope.launch {
+            // As the app does for a device that sleeps.
+            while (true) {
+                manager.lookAgain()
+                delay(30)
+            }
+        }
         withTimeout(TIMEOUT_MILLIS) { manager.start().join() }
+        looks.cancel()
         assertEquals(DownloadState.WAITING, manager.only().state)
 
         server.away = false
         manager.start()
         server.awaitJob("One.mkv").finish(FakeVideo(size = 1_000, head = 10))
         manager.await { it.state == DownloadState.DONE }
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a file is known by its server, not by the address that had it`() = test {
+        val manager = manager()
+        assertTrue(manager.want("One.mkv", identity = "id:a"))
+        manager.start()
+        server.awaitJob("One.mkv").finish(FakeVideo(size = 1_000, head = 10))
+        manager.await { it.state == DownloadState.DONE }
+
+        FakeServer().use { moved ->
+            assertFalse("the same server elsewhere", manager.want("One.mkv", moved.port, identity = "id:a"))
+        }
+        assertTrue("another server in its place", manager.want("One.mkv", identity = "id:b"))
     }
 
     // Bugs caught: 0, False positives: 1
@@ -434,14 +462,18 @@ class DownloadManagerTest {
         pace = DownloadPace(pollMillis = 20, maxIdleMillis = 40, giveUpMillis = 400),
     )
 
-    private suspend fun DownloadManager.want(path: String, port: Int = server.port): Boolean = add(
+    private suspend fun DownloadManager.want(
+        path: String,
+        port: Int = server.port,
+        identity: String = "addr:$HOST:$port",
+    ): Boolean = add(
         HOST, port, path,
         buildJsonObject {
             put("path", path)
             put("model", "Auto")
             put("quality_tier", "hevc-qp4")
         },
-        historyKey = "server:$path",
+        historyKey = "server[$identity]:$path",
     )
 
     private fun DownloadManager.start(): Job = scope.launch { run() }
@@ -498,6 +530,7 @@ class DownloadManagerTest {
             @Volatile var head = 0
             @Volatile var error: String? = null
             @Volatile var message: String? = null
+            @Volatile var hdr = false
 
             fun grow(video: FakeVideo, to: Int) {
                 bytes = video.growing.copyOf(to)
@@ -528,6 +561,7 @@ class DownloadManagerTest {
                 put("head_size", if (state == "ready") head else null)
                 put("error", error)
                 put("message", message)
+                if (hdr) put("color", buildJsonObject { put("primaries", 9); put("transfer", 16); put("matrix", 9) })
             }.toString()
         }
 

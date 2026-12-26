@@ -51,8 +51,9 @@ hardware decoder and would burn battery in software.
 Long-press a video of the server and choose **Download upscaled**. The server
 renders it with the settings playing it would use now (model, HEVC tier,
 framing, resize algorithm, bit depth), made for this device's full screen, in
-HDR if that shows it. The file is an MKV with all of the original's audio,
-subtitles, fonts and chapters. It comes while the server still makes it, and
+HDR if that shows it. The file is an MKV with the original's audio, subtitles,
+fonts and chapters; if a track had to be left out, the finished download says
+so. It comes while the server still makes it, and
 goes on where it stopped after lost Wi-Fi, a restart of the app or a server
 that was away.
 

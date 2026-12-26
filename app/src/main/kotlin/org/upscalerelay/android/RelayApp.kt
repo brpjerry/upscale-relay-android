@@ -1371,7 +1371,8 @@ private fun BackupSection(viewModel: RelayViewModel, state: RelayUiState) {
         Text(
             "Save the connection details, playback and player settings, recent " +
                 "files, and watch history to a JSON file you can read, edit, and " +
-                "restore — here or on another tablet.",
+                "restore — here or on another tablet. Downloads and their folder " +
+                "stay with this device.",
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )

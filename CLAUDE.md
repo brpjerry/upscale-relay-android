@@ -350,8 +350,12 @@ is specific to this app.
     keep the partial file and the job, except a file too large for its folder.
   - Locks are held only while a file comes (`Download.isMoving`). Waiting for
     a server must not keep the device awake.
-  - A picked folder needs `rw` and a seekable descriptor
-    (`DocumentDownloadStorage.check` tries both when it is picked).
+    `wake` also restarts the time after which a silent server is given up;
+    the service's alarm therefore uses `lookAgain`.
+  - A picked folder needs `rw`, a seekable descriptor, renaming and deleting
+    (`DocumentDownloadStorage.check` tries them when it is picked). A provider
+    answers for a card that is out as it does for a deleted file, so `exists`
+    asks the folder too: "gone" starts a download over, "out of reach" must not.
   - `downloadScreen` is what a download is made for: full screen and HDR,
     never the window or the battery saver of the moment. A new setting an open
     reads goes into `UpscaleSettings`, which both use.

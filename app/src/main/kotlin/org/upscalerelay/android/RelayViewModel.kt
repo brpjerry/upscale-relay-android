@@ -913,7 +913,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 mutableUi.update {
                     it.copy(
                         backupStatus = BackupStatus(
-                            "Exported all settings and ${snapshot.playbackPositions.size} " +
+                            "Exported the settings and ${snapshot.playbackPositions.size} " +
                                 "watch-history ${entryWord(snapshot.playbackPositions.size)}.",
                         ),
                     )
@@ -966,7 +966,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 mutableUi.update {
                     it.withSettings(restored).copy(
                         backupStatus = BackupStatus(
-                            "Restored all settings and ${restored.playbackPositions.size} " +
+                            "Restored the settings and ${restored.playbackPositions.size} " +
                                 "watch-history ${entryWord(restored.playbackPositions.size)}. " +
                                 "Reconnect to apply the server details.",
                         ),
@@ -2226,6 +2226,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     fun seekTo(seconds: Double, allowCache: Boolean = true) {
         if (!seconds.isFinite() || mutableUi.value.busy || closingJob?.isActive == true) return
         val prior = seekJob
+        if (mutableUi.value.playingDownload != null && prior?.isActive == true) {
+            // It is being loaded again (reloadDownload), and starts where this says.
+            mutableUi.update { it.copy(seekPreviewSeconds = null, seekTargetSeconds = startTarget(seconds.coerceAtLeast(0.0))) }
+            return
+        }
         seekJob = viewModelScope.launch(actionErrors) {
             prior?.cancelAndJoin()
             if (!playback.ready) {
@@ -2439,28 +2444,24 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** Loads [download] into the player, whose last file is gone or at its end. */
+    /** Loads [download] into the player. The last video goes first: if this one cannot be opened, nothing plays. */
     private suspend fun startDownload(download: Download) {
         val file = checkNotNull(download.file)
+        metricsJob?.cancelAndJoin()
+        metricsJob = null
+        stopPlayerForDisposal()
+        withContext(Dispatchers.IO) { localDocumentServer?.close() }
+        localDocumentServer = null
+        localDocumentUri = null
         val bridge = withContext(Dispatchers.IO) {
             val uri = if (file.startsWith("content:")) file.toUri() else Uri.fromFile(File(file))
             try {
-                LocalDocumentHttpServer(getApplication(), uri)
+                // Kept at once: whoever cancels this closes it.
+                LocalDocumentHttpServer(getApplication(), uri).also { localDocumentServer = it }
             } catch (error: Exception) {
                 AppLog.w(TAG, "cannot open '${download.name}': $error")
                 throw IOException("${download.name} cannot be opened. It may have been moved or deleted.", error)
             }
-        }
-        var unused: LocalDocumentHttpServer? = bridge
-        try {
-            stopPlayerForDisposal()
-            val last = localDocumentServer
-            localDocumentServer = bridge
-            localDocumentUri = null
-            unused = null
-            withContext(Dispatchers.IO) { last?.close() }
-        } finally {
-            withContext(NonCancellable + Dispatchers.IO) { unused?.close() }
         }
         activeOrigin = PlaybackOrigin.Downloaded(download)
         streamOpenedWith = null
@@ -3488,7 +3489,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             mutableUi.update { it.copy(seekTargetSeconds = startTarget(position)) }
             playerEngine.prepareReload()
             playerEngine.awaitIdle()
-            playerEngine.loadDirect(bridge.url, position, output)
+            playerEngine.loadDirect(bridge.url, playback.nextStart(position), output)
         }
     }
 
@@ -3561,9 +3562,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(actionErrors) {
             val added = runPlaybackCatching {
                 val request = downloadRequest(path, downloadSettings(state), capabilities)
-                downloads.add(
-                    origin.substringBeforeLast(':'), port, path, request, serverHistoryKey(state.historyScope, path),
-                )
+                val key = serverHistoryKey(state.historyScope, path)
+                withContext(Dispatchers.IO) {
+                    downloads.add(origin.substringBeforeLast(':'), port, path, request, key)
+                }
             }.getOrElse { error ->
                 AppLog.e(TAG, "could not add a download: ${error.message}")
                 mutableUi.update { it.copy(error = "The download could not be added: ${error.message}") }
@@ -3576,7 +3578,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     fun retryDownload(id: String) {
         viewModelScope.launch(actionErrors) {
-            downloads.retry(id)
+            withContext(Dispatchers.IO) { downloads.retry(id) }
             resumeDownloads()
         }
     }
@@ -3628,7 +3630,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 runPlaybackCatching {
                     withContext(Dispatchers.IO) {
                         resolver.takePersistableUriPermission(tree, access)
-                        DocumentDownloadStorage(resolver) { tree }.check(tree)
+                        DocumentDownloadStorage(resolver, tree).check()
                     }
                 }.onFailure { error ->
                     AppLog.w(TAG, "the picked downloads folder cannot be used: ${error.cause ?: error}")
@@ -3639,8 +3641,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             val value = tree?.toString().orEmpty()
-            mutableUi.update { it.copy(downloadsFolder = value) }
-            persist { preferences.setDownloadsFolder(value) }
+            // Shown once it is saved: a new download goes where the store says.
+            runPlaybackCatching { saves.inOrder { preferences.setDownloadsFolder(value) } }
+                .onSuccess { mutableUi.update { it.copy(downloadsFolder = value) } }
+                .onFailure { error ->
+                    mutableUi.update { it.copy(error = "The downloads folder could not be saved: ${error.message}") }
+                }
         }
     }
 
@@ -4000,6 +4006,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     "source",
                     if (state.playingDownload != null) "download" else if (state.localPlayback) "local" else "server_file",
                 )
+                // The settings further down are those of now. A download has its own.
+                put("download_request", state.playingDownload?.request ?: JsonNull)
                 put("direct_local_fallback", state.directLocalFallback)
                 put("session_state", state.sessionState.name)
                 put("player_state", state.playerState.name)

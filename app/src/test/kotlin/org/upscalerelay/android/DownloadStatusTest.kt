@@ -10,14 +10,19 @@ import org.upscalerelay.client.DownloadState
 import org.upscalerelay.protocol.VideoColor
 
 class DownloadStatusTest {
-    private fun download(path: String, state: DownloadState = DownloadState.DONE, port: Int = 8590) = Download(
-        id = "$port/$path",
-        host = "192.0.2.5",
-        port = port,
+    private fun download(
+        path: String,
+        state: DownloadState = DownloadState.DONE,
+        server: String = "id:a",
+        host: String = "192.0.2.5",
+    ) = Download(
+        id = "$server/$path",
+        host = host,
+        port = 8590,
         path = path,
         request = JsonObject(mapOf("model" to JsonPrimitive("Auto"), "quality_tier" to JsonPrimitive("hevc-qp10"))),
         requestId = "r",
-        historyKey = "server:$path",
+        historyKey = serverHistoryKey(server, path),
         name = path.substringAfterLast('/'),
         state = state,
     )
@@ -35,7 +40,7 @@ class DownloadStatusTest {
         )
         assertEquals("No space.", download("a.mkv", DownloadState.FAILED).copy(error = "No space.").statusLine())
         val done = download("a.mkv").copy(width = 3840, height = 2160, size = 36_000_000_000, color = VideoColor(9, 16, 9))
-        assertEquals("3840×2160 · HDR · Auto · hevc-qp10 · 36.0 GB", done.statusLine())
+        assertEquals("3840×2160 · HDR · Auto · hevc-qp10 · ${"%.1f".format(36.0)} GB", done.statusLine())
     }
 
     // Bugs caught: 0, False positives: 0
@@ -57,11 +62,12 @@ class DownloadStatusTest {
     fun `the video before and after come from the same folder of the same server`() {
         val current = download("Show/02.mkv")
         val first = download("Show/01.mkv")
-        val fourth = download("Show/04.mkv")
+        // The server had another address when this one was made.
+        val fourth = download("Show/04.mkv", host = "192.0.2.6")
         val list = listOf(
             fourth, current, first,
             download("Show/03.mkv", DownloadState.DOWNLOADING),
-            download("Show/02b.mkv", port = 8600),
+            download("Show/02b.mkv", server = "id:b"),
             download("Other/03.mkv"),
         )
         assertEquals(fourth, nextDownload(list, current) { false })

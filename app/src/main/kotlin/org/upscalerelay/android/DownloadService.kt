@@ -44,7 +44,7 @@ class DownloadService : Service() {
     /** Looks at a waiting download now and then although the device sleeps. */
     private val lookAgain = AlarmManager.OnAlarmListener {
         wakeLock.acquire(LOOK_MILLIS)
-        manager.wake()
+        manager.lookAgain()
         setAlarm()
     }
 

@@ -19,12 +19,13 @@ interface DownloadStorage {
     /** A new, empty file for a download on its way, called [name] with [PARTIAL_SUFFIX]. */
     fun create(name: String): String
 
-    /** Opens a download on its way; null when its file is gone or out of reach. */
+    /** Opens a download on its way; null when its file is gone. */
     fun open(file: String): DownloadFile?
 
     /** Gives a complete download its [name], or the next free one like it. */
     fun finish(file: String, name: String): SavedDownload
 
+    /** False only when it is certain that the file is gone; fails when its folder is out of reach. */
     fun exists(file: String): Boolean
 
     /** False when the file is still there. */
@@ -117,6 +118,8 @@ class FileDownloadStorage(private val folder: () -> File) : DownloadStorage {
         }
     }
 
+    /** One at a time: moving a file looks for one in its way first, and another may come in between. */
+    @Synchronized
     override fun finish(file: String, name: String): SavedDownload = saving {
         val from = File(file)
         numberedNames(name).firstNotNullOf { free ->

@@ -21,28 +21,24 @@ import java.io.IOException
 import java.nio.ByteBuffer
 
 /**
- * Downloads in a folder the user picked (Storage Access Framework). [folder]
- * is the picked tree's Uri as it is set now; downloads made before it changed
- * stay where they are, and the app keeps its access to those folders.
+ * Downloads in folders the user picked (Storage Access Framework). [folder] is
+ * the picked tree's Uri, for new ones; those there are already stay in the
+ * folder they were made in, and the app keeps its access to it.
  */
 internal class DocumentDownloadStorage(
     private val resolver: ContentResolver,
-    private val folder: () -> Uri,
+    private val folder: Uri? = null,
 ) : DownloadStorage {
     override fun create(name: String): String = saving {
-        val tree = folder()
+        val tree = checkNotNull(folder)
         if (resolver.persistedUriPermissions.none { it.uri == tree && it.isWritePermission }) {
             throw DownloadStorageException(FOLDER_GONE)
         }
-        create(tree, name)
-    }
-
-    private fun create(tree: Uri, name: String): String {
         val directory = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         val taken = names(directory)
         val free = numberedNames(name).map { it + DownloadStorage.PARTIAL_SUFFIX }.first { it.lowercase() !in taken }
         // A type of its own would have the provider add an extension to match.
-        return DocumentsContract.createDocument(resolver, directory, "application/octet-stream", free)?.toString()
+        DocumentsContract.createDocument(resolver, directory, "application/octet-stream", free)?.toString()
             ?: throw DownloadStorageException(FOLDER_GONE)
     }
 
@@ -74,34 +70,34 @@ internal class DocumentDownloadStorage(
 
     override fun finish(file: String, name: String): SavedDownload = saving {
         val uri = file.toUri()
-        val directory = DocumentsContract.buildDocumentUriUsingTree(uri, DocumentsContract.getTreeDocumentId(uri))
-        val taken = names(directory)
+        val taken = names(folderOf(uri))
         val free = numberedNames(name).first { it.lowercase() !in taken }
-        // Null: the document kept its Uri. A provider that renames never replaces another file.
-        val renamed = DocumentsContract.renameDocument(resolver, uri, free) ?: uri
+        // A provider that renames never replaces another file.
+        val renamed = DocumentsContract.renameDocument(resolver, uri, free) ?: throw DownloadStorageException(NOT_IN_PLACE)
         SavedDownload(renamed.toString(), text(renamed, Document.COLUMN_DISPLAY_NAME) ?: free)
     }
 
-    override fun exists(file: String): Boolean =
-        runCatching { text(file.toUri(), Document.COLUMN_DOCUMENT_ID) != null }.getOrDefault(false)
-
-    override fun delete(file: String): Boolean = try {
-        DocumentsContract.deleteDocument(resolver, file.toUri()) || !exists(file)
-    } catch (_: FileNotFoundException) {
-        true
-    } catch (_: SecurityException) {
-        false // The app has lost its access; the file may well be there.
-    } catch (_: RuntimeException) {
-        !exists(file)
+    override fun exists(file: String): Boolean {
+        val uri = file.toUri()
+        if (runCatching { text(uri, Document.COLUMN_DOCUMENT_ID) }.getOrNull() != null) return true
+        // Providers have many ways to say that a file is not there, and the same
+        // ones for a card that is not. Its folder tells the two apart.
+        if (runCatching { text(folderOf(uri), Document.COLUMN_DOCUMENT_ID) }.getOrNull() != null) return false
+        throw DownloadStorageException(OUT_OF_REACH)
     }
 
+    override fun delete(file: String): Boolean =
+        runCatching { DocumentsContract.deleteDocument(resolver, file.toUri()) || !exists(file) }
+            .recoverCatching { !exists(file) }
+            .getOrDefault(false)
+
     /**
-     * Tries out everything a download needs in the picked folder [tree], and
-     * leaves nothing behind. Fails with what to tell the user, who can then
-     * pick another one before a video is lost to it.
+     * Tries out everything a download needs in the picked [folder], and leaves
+     * nothing behind. Fails with what to tell the user, who can then pick
+     * another one before a video is lost to it.
      */
-    fun check(tree: Uri) = saving {
-        var file = create(tree, "Upscale Relay test")
+    fun check() = saving {
+        var file = create("Upscale Relay test")
         try {
             (open(file) ?: throw DownloadStorageException(NOT_IN_PLACE)).use { opened ->
                 opened.write(0, ByteBuffer.wrap(byteArrayOf(1, 2)))
@@ -109,10 +105,16 @@ internal class DocumentDownloadStorage(
                 if (opened.length != 2L) throw DownloadStorageException(NOT_IN_PLACE)
             }
             file = finish(file, "Upscale Relay test").file
-        } finally {
+        } catch (error: Exception) {
             delete(file)
+            throw error
         }
+        if (!delete(file)) throw DownloadStorageException(NOT_IN_PLACE)
     }
+
+    /** The picked folder that [document] is in. */
+    private fun folderOf(document: Uri): Uri =
+        DocumentsContract.buildDocumentUriUsingTree(document, DocumentsContract.getTreeDocumentId(document))
 
     private fun names(directory: Uri): Set<String> {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(
@@ -149,6 +151,9 @@ internal class DocumentDownloadStorage(
     private companion object {
         const val FOLDER_GONE =
             "The downloads folder cannot be used any more. Choose one again in Settings, then retry."
+        const val OUT_OF_REACH =
+            "The folder this download is in cannot be reached. If it is on an SD card or a drive, put that back in. " +
+                "If the folder is gone, remove the download and start it again."
         const val NOT_IN_PLACE =
             "This folder's files cannot be changed in place, which a download needs. " +
                 "Choose a folder on this device or its SD card."

@@ -88,6 +88,7 @@ internal fun previousDownload(downloads: List<Download>, current: Download): Dow
 }
 
 private fun List<Download>.siblingsOf(download: Download): List<Download> = filter {
-    it.state == DownloadState.DONE && it.host == download.host && it.port == download.port &&
+    it.state == DownloadState.DONE &&
+        it.historyKey.removeSuffix(it.path) == download.historyKey.removeSuffix(download.path) &&
         it.path.substringBeforeLast('/', "") == download.path.substringBeforeLast('/', "")
 }

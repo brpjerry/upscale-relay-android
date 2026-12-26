@@ -58,6 +58,7 @@ internal object Downloads {
  */
 private class AppDownloadStorage(context: Context) : DownloadStorage {
     private val preferences = AppPreferencesStore(context)
+    private val resolver = context.contentResolver
 
     /** A picked folder's Uri; empty for the app's own. Read here, off the main thread, as it is saved now. */
     private fun folder(): String = runBlocking { preferences.snapshot() }.downloadsFolder
@@ -66,11 +67,15 @@ private class AppDownloadStorage(context: Context) : DownloadStorage {
         context.getExternalFilesDir(Environment.DIRECTORY_MOVIES)
             ?: throw DownloadStorageException("This device's storage is not available right now.")
     }
-    private val documents = DocumentDownloadStorage(context.contentResolver) { folder().toUri() }
+    private val documents = DocumentDownloadStorage(resolver)
 
     private fun of(file: String): DownloadStorage = if (file.startsWith("content:")) documents else files
 
-    override fun create(name: String): String = (if (folder().isEmpty()) files else documents).create(name)
+    override fun create(name: String): String {
+        val folder = folder()
+        return (if (folder.isEmpty()) files else DocumentDownloadStorage(resolver, folder.toUri())).create(name)
+    }
+
     override fun open(file: String): DownloadFile? = of(file).open(file)
     override fun finish(file: String, name: String): SavedDownload = of(file).finish(file, name)
     override fun exists(file: String): Boolean = of(file).exists(file)

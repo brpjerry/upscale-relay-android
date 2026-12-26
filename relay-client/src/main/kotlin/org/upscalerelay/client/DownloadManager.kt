@@ -91,14 +91,17 @@ class DownloadManager(
 
     /**
      * Wants the video at [path] of the server at [host]:[port], made as
-     * [request] ([downloadRequest]) says. False when the same is in the list
+     * [request] ([downloadRequest]) says. [historyKey] names the video and its
+     * server, the same one at another address too. False when the same is in the list
      * already; one that failed, or whose file is gone, starts over instead.
      */
     suspend fun add(host: String, port: Int, path: String, request: JsonObject, historyKey: String): Boolean {
         load()
         return editing.withLock {
             val same = list.value.find {
-                it.host.equals(host, ignoreCase = true) && it.port == port && it.request == request
+                it.historyKey == historyKey && it.request == request &&
+                    // A file is the server's wherever that is by now; a job is only at the address that has it.
+                    (it.state == DownloadState.DONE || it.host.equals(host, ignoreCase = true) && it.port == port)
             }
             when {
                 same == null -> Unit
@@ -157,15 +160,20 @@ class DownloadManager(
         val deleted = withContext(Dispatchers.IO) {
             listOfNotNull(gone.partial, gone.file).map(storage::delete).all { it }
         }
+        // A full disk took no list before the file was gone.
+        if (saveFailed) save()
         gone.jobId?.let { release(gone.server, it) }
         return deleted
     }
 
-    /** Asks again now instead of later, such as when a server is known to be back. */
+    /** Asks again now instead of later, with reason to think that servers are back: [run] goes on for longer, too. */
     fun wake() {
         outOfReach.clear()
-        wakeUps.update { it + 1 }
+        lookAgain()
     }
+
+    /** Asks again now instead of later. A server that stays away is given up as soon as before. */
+    fun lookAgain() = wakeUps.update { it + 1 }
 
     /** Tells servers about files they no longer need to keep, as far as they answer. */
     suspend fun releaseJobs() {
@@ -293,8 +301,7 @@ class DownloadManager(
         change(download.id, save = known != download) { learned(it).copy(note = job.message) }
         if (job.state == DownloadJobState.FAILED) {
             log("the server failed to make '${known.name}': ${job.error}")
-            dropPartial(download.id)
-            change(download.id) { it.copy(jobId = null) }
+            forgetJob(download.id)
             fail(download.id, job.error ?: "The server could not make this video.")
             release(download.server, job.id)
             return Progress.ENDED
@@ -470,11 +477,16 @@ class DownloadManager(
     /** The job is gone, and its bytes with it: another job's file is another file. */
     private fun forgetJob(id: String) {
         dropPartial(id)
-        change(id) { it.copy(jobId = null, requestId = newId(), size = null, progress = null) }
+        change(id) {
+            it.copy(
+                jobId = null, requestId = newId(), progress = null,
+                size = null, durationSeconds = null, width = null, height = null, color = null,
+            )
+        }
     }
 
     private fun dropPartial(id: String) {
-        find(id)?.partial?.let(storage::delete)
+        find(id)?.partial?.let { if (!storage.delete(it)) log("could not delete '$it'") }
         change(id) { it.copy(partial = null) }
     }
 
