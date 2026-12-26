@@ -14,11 +14,12 @@ acceptance gates, seek-latency history), and `docs/ANDROID_DEVICE_NOTES.md`
 ## Layout
 
 - `app/` — Compose UI, `RelayViewModel` (session orchestration, seeks,
-  telemetry, watchdogs), `PlaybackService`, DataStore prefs.
+  telemetry, watchdogs), `PlaybackService`, `DownloadService`, DataStore
+  prefs.
 - `relay-protocol/` — framing, handshake, JSON messages, golden fixtures
   shared with the Python server.
 - `relay-client/` — control WS, downlink receiver, per-epoch bounded queue and
-  loopback server, session state machine, failure taxonomy.
+  loopback server, session state machine, failure taxonomy, `DownloadManager`.
 - `relay-demux/` — SAF `MediaExtractor` uplink for local files plus a private
   Range-capable `127.0.0.1` HTTP bridge.
 - `player-mpv/` — `MPVLib` JNI (adapted from mpv-android) and
@@ -28,8 +29,9 @@ acceptance gates, seek-latency history), and `docs/ANDROID_DEVICE_NOTES.md`
 
 ## Commands
 
-There is no `local.properties` and `java` is not on `PATH`, so every Gradle
-invocation needs these first:
+On the Windows machine there is no `local.properties` and `java` is not on
+`PATH`, so every Gradle invocation needs these first (on Linux, point
+`JAVA_HOME` at a JDK 17 and `ANDROID_HOME` at the SDK):
 
 ```sh
 export JAVA_HOME="/c/Program Files/Android/Android Studio/jbr"
@@ -272,7 +274,8 @@ is specific to this app.
   hand-over to the original). A relay seek reloads the stream, and from the
   reload until the new epoch plays mpv's reported position is the stale old
   one and then zero. Reading it turned a second "back 1:25" into a jump to
-  0:00. Only end-of-file checks want mpv's real position.
+  0:00. Only end-of-file checks of a relay stream want mpv's real position
+  (`endPositionSeconds`).
 - **Forward seeks inside mpv's demuxer cache keep the current relay epoch.**
   When a seek target lies strictly ahead of playback inside mpv's reported
   `demuxer-cache-state` `seekable-ranges` (and neither `allowCache = false`
@@ -333,6 +336,37 @@ is specific to this app.
   session on the server every 30 seconds. The Surface goes a moment before
   `onStop`, so what runs on its own meanwhile, like the drift watchdog, asks
   `playerEngine.hasSurface()`.
+- **Upscaled downloads run in the process, not in the ViewModel.**
+  `Downloads` holds the one `DownloadManager` (relay-client, plain JVM, tested
+  against an HTTP server there); `DownloadService` only keeps it alive. The
+  contract is PROTOCOL.md's in the server repo.
+  - A growing file's bytes never change except its start, which the server
+    writes again at the end. So the length of the partial file is where to go
+    on, and the last step fetches the first `head_size` bytes once more. That
+    start holds the fonts (tens of MB): it streams to disk like the rest.
+  - One `request_id` per wish, sent again with every repeat of the POST, or a
+    lost answer renders the video twice. A 404 means the job is gone and its
+    bytes with it: the partial file goes too.
+  - 429, 503 and no answer only wait. 400 fails the download. Storage errors
+    keep the partial file and the job, except a file too large for its folder.
+  - Locks are held only while a file comes (`Download.isMoving`). Waiting for
+    a server must not keep the device awake.
+    A queued job is looked at every five seconds at the latest, and at once
+    when a download before it ends (`lookAgain`): the server starts the next one
+    without telling anybody.
+    `wake` also restarts the time after which a silent server is given up;
+    the service's alarm therefore uses `lookAgain`.
+  - A picked folder needs `rw`, a seekable descriptor, renaming and deleting
+    (`DocumentDownloadStorage.check` tries them when it is picked). A provider
+    answers for a card that is out as it does for a deleted file, so `exists`
+    asks the folder too: "gone" starts a download over, "out of reach" must not.
+  - `downloadScreen` is what a download is made for: full screen and HDR,
+    never the window or the battery saver of the moment. A new setting an open
+    reads goes into `UpscaleSettings`, which both use.
+- **A playing download has no relay session.** `playingDownload` is set,
+  `session` is null and `directLocalFallback` true. Whatever reconnects or
+  restarts a stream asks `playsWithoutRelay` first; the connection behind the
+  library stays as it is, and its failure must not reach the player.
 - **Every start of playback asks for the audio focus first (`AudioFocus`).**
   Another app can have taken it since the last one, for good or for a moment,
   and a permanent loss ends the request: only a new one gets later
@@ -554,12 +588,18 @@ is specific to this app.
 
 ## Known issues
 
+- Downloads: Android 15 and later stop a `dataSync` service after six hours a
+  day; what is left goes on when the app is opened. In deep Doze a download
+  that waits for its server is looked at only in Android's maintenance
+  windows. The progress steps back a little when the server is done, because
+  only then the size of the start that comes again is known.
 - HDR output (docs/HDR_OUTPUT.md) leaves these open:
   - The relay's layer carries no static HDR metadata: Java has no call for
     it. The spike's eye check found nothing missing without it;
     `ASurfaceTransaction_setHdrMetadata_*` (NDK) would add it.
   - The original file playing directly (`loadDirect`, local fallback) stays
-    on the SDR output, tone-mapped, even when it is HDR.
+    on the SDR output, tone-mapped, even when it is HDR. A download plays
+    through the same call as HDR: the server said what colour it has.
   - A stream whose colour the server does not report plays on the SDR output
     even if mpv finds PQ in it (the desktop reloads on mpv's reading).
   - gpu-next logs `[aimagereader] Waiting for frame timed out` about once

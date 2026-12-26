@@ -2,11 +2,14 @@ package org.upscalerelay.android
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.upscalerelay.client.PASSTHROUGH_MODEL
 import org.upscalerelay.protocol.Capabilities
 import org.upscalerelay.protocol.DisplaySize
+import org.upscalerelay.protocol.DisplayTarget
 import org.upscalerelay.protocol.ModelInfo
 import org.upscalerelay.protocol.SessionInfo
 import org.upscalerelay.protocol.VideoColor
@@ -120,5 +123,30 @@ class StreamSettingsTest {
         assertEquals("2x_Model", settledChoice(current = "2x_Gone", read = "2x_Gone", resolved = "2x_Model"))
         assertEquals("hevc-qp4", settledChoice(current = "hevc-qp18", read = "hevc-qp18", resolved = "hevc-qp4"))
         assertFalse(playing(opened = published) { copy(model = "2x_Model", qualityTier = "hevc-qp4") }.restarts(published))
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a download is made for the whole screen at its best, whatever the app is in right now`() {
+        val screen = DisplaySize(2960, 1848)
+        val now = RelayUiState(
+            display = DisplaySize(1000, 1848),
+            fullScreen = screen,
+            playerWindow = PlayerWindow.MULTI_WINDOW,
+            displayHdr = DisplayHdr(hdr = true, peakNits = 540.0),
+            powerSave = true,
+        )
+        assertEquals(TargetScreen(screen, DisplayTarget("pq", 540.0)), now.downloadScreen(sdkInt = 36))
+        assertEquals("the setting does count", DisplayTarget.SDR, now.copy(hdrOutput = false).downloadScreen(36).target)
+        assertEquals("nor can Android 12 show it", DisplayTarget.SDR, now.downloadScreen(sdkInt = 32).target)
+    }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a download asked for before any player was laid out is made for the screen, never for a guess`() {
+        val fresh = RelayUiState(fullScreen = fullScreenSize(1080, 2340))
+        assertEquals(DisplaySize(2340, 1080), fresh.downloadScreen(sdkInt = 36).size)
+        assertNull("no screen", fullScreenSize(0, 0))
+        assertThrows(IllegalStateException::class.java) { RelayUiState().downloadScreen(sdkInt = 36) }
     }
 }

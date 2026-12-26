@@ -4,8 +4,9 @@ A native Kotlin / Jetpack Compose client for the upscale relay server. It
 plays videos from the server's library or from local storage: encoded video
 is sent to the GPU server, upscaled through an ONNX model, returned as a
 lossless or bandwidth-capped HEVC stream, and rendered with hardware decode
-in perfect sync with the file's original audio and subtitles. See
-[`docs/ANDROID_CLIENT.md`](docs/ANDROID_CLIENT.md) for the full plan
+in perfect sync with the file's original audio and subtitles. A video of the
+server can also be downloaded upscaled, to be played later without the server.
+See [`docs/ANDROID_CLIENT.md`](docs/ANDROID_CLIENT.md) for the full plan
 and current status.
 
 ## Architecture
@@ -30,12 +31,12 @@ open a fresh *epoch* on the same media sockets.
 Modules:
 
 - `app` — Compose UI (adaptive tablet/phone shells, player, settings),
-  playback ViewModel, MediaSession + foreground playback service,
-  Picture-in-Picture, mDNS discovery, diagnostics.
+  playback ViewModel, MediaSession + foreground playback service, download
+  service and storage, Picture-in-Picture, mDNS discovery, diagnostics.
 - `relay-protocol` — pure-Kotlin protocol v1 framing and JSON models.
 - `relay-client` — control WebSocket, session state machine, downlink
   receiver, uplink sender, bounded media queue, localhost media server,
-  verified attachment cache and failure taxonomy.
+  verified attachment cache, failure taxonomy and the download engine.
 - `player-mpv` — lifecycle-checked libmpv wrapper and `SurfaceView` host,
   with the HDR relay that shows mpv's PQ output as HDR (docs/HDR_OUTPUT.md).
 - `relay-demux` — SAF browsing, MediaExtractor access-unit source, and the
@@ -44,6 +45,30 @@ Modules:
 Android plays the hardware-decoded HEVC tiers only (true lossless plus the
 lossy bandwidth ladder). FFV1 is intentionally desktop-only: it has no
 hardware decoder and would burn battery in software.
+
+## Downloads
+
+Long-press a video of the server and choose **Download upscaled**. The server
+renders it with the settings playing it would use now (model, HEVC tier,
+framing, resize algorithm, bit depth), made for this device's full screen, in
+HDR if that shows it. The file is an MKV with the original's audio, subtitles,
+fonts and chapters; if a track had to be left out, the finished download says
+so. It comes while the server still makes it, and
+goes on where it stopped after lost Wi-Fi, a restart of the app or a server
+that was away.
+
+The **Downloads** tab shows what is under way and plays what is there, with or
+without a server. A download shares its watch history with the server's video.
+Files go to the app's own folder, which Android deletes with the app, or to a
+folder picked under Settings → Downloads. They are large: a 24-minute episode
+in 4K takes about 3 GB at `hevc-qp10` and 36 GB at true lossless. A memory card
+or drive formatted as FAT32 takes no file over 4 GB.
+
+It needs a server that advertises downloads; with an older one the menu has no
+such entry. How the two work together is in the server repository's
+[protocol](https://github.com/brpjerry/upscale-relay/blob/main/docs/PROTOCOL.md)
+and
+[design](https://github.com/brpjerry/upscale-relay/blob/main/docs/superpowers/specs/2026-12-25-upscaled-downloads-design.md).
 
 ## Building
 

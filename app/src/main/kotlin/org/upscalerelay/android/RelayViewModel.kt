@@ -54,6 +54,9 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.upscalerelay.client.ConnectedLibrary
+import org.upscalerelay.client.Download
+import org.upscalerelay.client.DownloadState
+import org.upscalerelay.client.DownloadStorageException
 import org.upscalerelay.client.FailureDetail
 import org.upscalerelay.client.FailureKind
 import org.upscalerelay.client.MediaStalledException
@@ -66,7 +69,9 @@ import org.upscalerelay.client.RelaySessionController
 import org.upscalerelay.client.SessionState
 import org.upscalerelay.client.TeardownUnconfirmedException
 import org.upscalerelay.client.TransportStats
+import org.upscalerelay.client.UpscaleSettings
 import org.upscalerelay.client.classifyFailure
+import org.upscalerelay.client.downloadRequest
 import org.upscalerelay.client.pairWithServer
 import org.upscalerelay.demux.AndroidMediaSource
 import org.upscalerelay.demux.LocalDocumentHttpServer
@@ -81,6 +86,7 @@ import org.upscalerelay.player.mpv.RelayAuxMode
 import org.upscalerelay.player.mpv.RelayLoad
 import org.upscalerelay.player.mpv.VideoOutput
 import org.upscalerelay.protocol.Capabilities
+import org.upscalerelay.protocol.ChapterInfo
 import org.upscalerelay.protocol.DisplaySize
 import org.upscalerelay.protocol.DisplayTarget
 import org.upscalerelay.protocol.HighBitDepth
@@ -141,7 +147,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private var playerVersions: Map<String, String> = emptyMap()
     private val preferences = AppPreferencesStore(application)
 
-    private val pairedServers = PairedServers(application.noBackupFilesDir.resolve("paired-servers.json"))
+    // Shared with the downloads, which outlive this and need the same credentials.
+    private val pairedServers = Downloads.pairedServers(application)
+    private val downloads = Downloads.manager(application)
 
     // Outlives the ViewModel, so a change made just before leaving is still saved.
     private val saves = SaveQueue(CoroutineScope(Dispatchers.IO), ::reportFailedSave)
@@ -169,7 +177,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         application.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     // The cold-start connect that runs behind the cached listing. Like the
-    // connect that follows leaving the player (closingJob), nothing shows
+    // connect that follows leaving the player (quietConnectJob), nothing shows
     // while it runs; an action that needs the server waits for both in
     // connectionForAction.
     private var backgroundConnectJob: Job? = null
@@ -272,11 +280,15 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         /** [scope] is the server's history scope (serverHistoryScope) when it opened. */
         data class ServerFile(val path: String, val scope: String) : PlaybackOrigin
         data class LocalDocument(val uriValue: String) : PlaybackOrigin
+
+        /** A finished download. Its watch history is the server video's. */
+        data class Downloaded(val download: Download) : PlaybackOrigin
     }
 
     private fun progressKey(origin: PlaybackOrigin): String = when (origin) {
         is PlaybackOrigin.ServerFile -> serverHistoryKey(origin.scope, origin.path)
         is PlaybackOrigin.LocalDocument -> "local:${origin.uriValue}"
+        is PlaybackOrigin.Downloaded -> origin.download.historyKey
     }
 
     // Every server's recents (history keys); the UI gets the current server's.
@@ -328,6 +340,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // In case it could not start before, for example without Wi-Fi.
             discovery.start()
             restartIfPlayerGrew()
+            resumeDownloads()
             // Sleeping kills the control socket. Whatever died while we were
             // away is re-made here — playback first, then the browse
             // connection. (When the failure is detected only after wake, the
@@ -405,7 +418,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                         restartJob?.isActive == true || autoAdvanceJob?.isActive == true
                     val duration = mutableUi.value.session?.durationSeconds
                         ?: mutableUi.value.mpvMetrics.durationSeconds
-                    val position = mutableUi.value.mpvMetrics.positionSeconds
+                    val position = mutableUi.value.endPositionSeconds()
                     val atEnd = duration > 0 && position >= duration - RESUME_END_WINDOW_SECONDS
                     // Leaving the player stops mpv too; that is never the
                     // file reaching its end.
@@ -426,6 +439,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             "playback ended without EOS (pos=%.1f dur=%.1f reconnecting=%b); keeping saved progress"
                                 .format(position, duration, reconnecting),
                         )
+                        if (!reconnecting && !leaving && !atEnd && mutableUi.value.playingDownload != null) {
+                            // No connection failed, so nothing else ends this or says why.
+                            mutableUi.update { it.copy(error = "The video stopped because its file could not be read.") }
+                            closePlayback()
+                        }
                     }
                 }
                 mutableUi.value = mutableUi.value.copy(playerState = state)
@@ -444,6 +462,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 // wake-triggered connect has already failed.
                 viewModelScope.launch(actionErrors) {
                     discovery.start()
+                    resumeDownloads()
                     if (!resumePendingPlayback("network available")) {
                         reconnectQuietly("network available")
                     }
@@ -477,6 +496,10 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             playerEngine.presentedOutput.collect { output -> mutableUi.update { it.copy(videoOutput = output) } }
         }
         discovery.start()
+        viewModelScope.launch(actionErrors) {
+            downloads.load()
+            downloads.downloads.collect { list -> mutableUi.update { it.copy(downloads = list) } }
+        }
         PlaybackBridge.controls = bridgeControls
         ProcessLifecycleOwner.get().lifecycle.addObserver(lifecycleObserver)
         viewModelScope.launch(actionErrors) {
@@ -716,6 +739,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         restartIfPlayerGrew()
     }
 
+    /** The size of the whole display, as it is held now. */
+    fun updateFullScreenSize(width: Int, height: Int) {
+        val size = fullScreenSize(width, height) ?: return
+        mutableUi.update { it.copy(fullScreen = size) }
+    }
+
     fun updatePlayerWindow(value: PlayerWindow) {
         mutableUi.update { it.copy(playerWindow = value) }
     }
@@ -738,7 +767,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // sound with it. onStart asks again.
             if (!appInForeground || closingJob?.isActive == true) return@launch
             val state = mutableUi.value
-            if (state.directLocalFallback || !playback.ready || state.playerState == MpvPlaybackState.ENDED) return@launch
+            if (state.playsWithoutRelay || !playback.ready || state.playerState == MpvPlaybackState.ENDED) return@launch
             val origin = activeOrigin ?: return@launch
             if (streamOpenedWith?.let(state::playerOutgrew) != true) return@launch
             restartActiveSession(origin, "a larger player", "Loading a larger picture")
@@ -862,15 +891,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Whether the saved progress for a key reads as fully watched. Anything the
-     * UI would round to 100% counts, so the watched toggle, the percentage on
-     * the card, and auto-advance all agree on what "finished" means.
+     * Whether the saved progress for a key reads as fully watched, so the
+     * watched toggle, the percentage on the card, and auto-advance all agree
+     * on what "finished" means.
      */
-    private fun isWatched(key: String): Boolean {
-        val progress = playbackPositions[key] ?: return false
-        if (progress.durationSeconds <= 0) return false
-        return (progress.positionSeconds / progress.durationSeconds * 100).roundToInt() >= 100
-    }
+    private fun isWatched(key: String): Boolean = playbackPositions[key].isWatched
 
     /** Filename offered to the create-document picker for a backup. */
     fun suggestedBackupFileName(): String = BackupCodec.suggestedFileName(Instant.now())
@@ -894,7 +919,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 mutableUi.update {
                     it.copy(
                         backupStatus = BackupStatus(
-                            "Exported all settings and ${snapshot.playbackPositions.size} " +
+                            "Exported the settings and ${snapshot.playbackPositions.size} " +
                                 "watch-history ${entryWord(snapshot.playbackPositions.size)}.",
                         ),
                     )
@@ -947,7 +972,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 mutableUi.update {
                     it.withSettings(restored).copy(
                         backupStatus = BackupStatus(
-                            "Restored all settings and ${restored.playbackPositions.size} " +
+                            "Restored the settings and ${restored.playbackPositions.size} " +
                                 "watch-history ${entryWord(restored.playbackPositions.size)}. " +
                                 "Reconnect to apply the server details.",
                         ),
@@ -1506,6 +1531,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         }
                         pendingFailure = null
+                        // A download may have been waiting for this server.
+                        resumeDownloads()
                     }
                 }
                 .onFailure { error ->
@@ -1528,7 +1555,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             else -> error.message
                         }
                         connectionError = message
-                        mutableUi.update { it.copy(error = message) }
+                        message?.let(::reportLibraryError)
                     }
                 }
         } finally {
@@ -1625,10 +1652,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * A library request that failed twice — the second time on a connection
-     * made for it — is a failure the user asked to hear about.
+     * made for it — is a failure the user asked to hear about. Not over a
+     * download they have opened since: that one needs no server.
      */
     private fun reportLibraryError(message: String) {
-        mutableUi.update { it.copy(error = message) }
+        mutableUi.update { if (it.playingDownload == null) it.copy(error = message) else it }
     }
 
     fun selectLibraryNode(node: LibraryNode) {
@@ -1759,7 +1787,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (mutableUi.value.busy) return
         playbackRequests += 1
         openingJob = viewModelScope.launch(actionErrors) {
-            mutableUi.update { it.copy(busy = true, error = null, paused = false) }
+            mutableUi.update { it.copy(busy = true, error = null, paused = false, playingDownload = null) }
             val currentController = connectionForAction()
             if (currentController == null || mutableUi.value.capabilities == null) {
                 mutableUi.value = mutableUi.value.copy(
@@ -1774,6 +1802,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 playingPath = uriValue,
                 localPlayback = true,
                 directLocalFallback = false,
+                playingDownload = null,
                 seekPreviewSeconds = null,
                 seekTargetSeconds = null,
             )
@@ -1800,13 +1829,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     val endpoint = currentController.prepareLocalPlayback(
                         source = source,
                         originalMediaUrl = localBridge.url,
-                        display = settled.display,
-                        requestedModel = settled.selectedModel,
-                        qualityTier = settled.qualityTier,
-                        fitMode = settled.fitMode,
-                        resizeAlgorithm = settled.resizeAlgorithm.ifEmpty { null },
-                        highBitDepth = downlinkDepth(settled),
-                        displayTarget = displayTarget(settled),
+                        settings = upscaleSettings(settled),
                         bufferTargetMillis = cacheTargetEstimateMillis(
                             settled.cacheMib, settled.capabilities, settled.qualityTier,
                         ),
@@ -1880,6 +1903,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 busy = true,
                 error = null,
                 playingPath = file.path,
+                playingDownload = null,
                 paused = false,
                 seekPreviewSeconds = null,
                 seekTargetSeconds = null,
@@ -1898,13 +1922,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     confirmPriorRelease(active)
                     return active.preparePlayback(
                         path = file.path,
-                        display = settled.display,
-                        requestedModel = settled.selectedModel,
-                        qualityTier = settled.qualityTier,
-                        fitMode = settled.fitMode,
-                        resizeAlgorithm = settled.resizeAlgorithm.ifEmpty { null },
-                        highBitDepth = downlinkDepth(settled),
-                        displayTarget = displayTarget(settled),
+                        settings = upscaleSettings(settled),
                         bufferTargetMillis = cacheTargetEstimateMillis(
                             settled.cacheMib, settled.capabilities, settled.qualityTier,
                         ),
@@ -2086,10 +2104,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val position = state.userPositionSeconds()
         val step = resolveChapterStep(
             direction = direction,
-            chapterStarts = state.session?.chapters.orEmpty().map { it.startSeconds },
+            chapterStarts = state.chapters.map { it.startSeconds },
             positionSeconds = position,
-            // Direct local playback has no relay to open another file with.
-            autoPlayNext = state.autoPlayNext && !state.directLocalFallback,
+            autoPlayNext = state.autoPlayNext && state.canChangeFile,
             repeatedRestart = now - lastFileRestartPressAt < PREVIOUS_FILE_REPEAT_MILLIS,
         ) ?: return
         lastFileRestartPressAt = if (step == ChapterStep.RestartFile) now else 0L
@@ -2123,7 +2140,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             persist { preferences.setPlaybackPosition(key, duration, duration) }
         }
         AppLog.i(TAG, "finishing '${state.playingPath?.substringAfterLast('/')}' from the next button")
-        if (!state.autoPlayNext || state.directLocalFallback) {
+        if (!state.autoPlayNext || !state.canChangeFile) {
             markWatched()
             closePlayback()
             return
@@ -2183,6 +2200,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             is PlaybackOrigin.LocalDocument ->
                 (if (forward) findNextLocalFile(origin.uriValue) else findPreviousLocalFile(origin.uriValue))
                     ?.let { AdjacentFile(PlaybackOrigin.LocalDocument(it.uri), it.name, local = true) }
+            is PlaybackOrigin.Downloaded -> {
+                val list = mutableUi.value.downloads
+                (if (forward) nextDownload(list, origin.download) { isWatched(it.historyKey) }
+                else previousDownload(list, origin.download))
+                    ?.let { AdjacentFile(PlaybackOrigin.Downloaded(it), it.name, local = false) }
+            }
         }
 
     /** Hands a button-initiated file change to the same restart auto-play uses. */
@@ -2322,6 +2345,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val closing = closingJob
         // Nothing left to close: this is a second back press on the same exit.
         if (closing?.isActive == true && mutableUi.value.playingPath == null) return
+        // A download plays beside the connection behind the library, which stays.
+        val relayed = mutableUi.value.playingDownload == null
         closingJob = viewModelScope.launch(actionErrors) {
             // The library the user came from is still in memory, so it is
             // back on screen at once; tearing the session down and opening a
@@ -2331,14 +2356,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             mutableUi.update { it.copy(endpoint = null, playingPath = null, paused = false) }
             retireOpen()
             closing?.join()
-            backgroundConnectJob?.cancelAndJoin()
-            val host = mutableUi.value.host.trim()
-            val port = mutableUi.value.port.toIntOrNull() ?: 8590
+            if (relayed) backgroundConnectJob?.cancelAndJoin()
             activeOrigin = null
             streamOpenedWith = null
             reconnectExhausted = false
             pendingFailure = null
-            quietConnectJob?.cancelAndJoin()
+            if (relayed) quietConnectJob?.cancelAndJoin()
             autoAdvanceJob?.cancelAndJoin()
             autoAdvanceJob = null
             reconnectJob?.cancelAndJoin()
@@ -2352,13 +2375,15 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // Stop listening first: stopping mpv resets the session's sockets,
             // and that is the teardown working, not a failure to recover from
             // or report over the library.
-            controllerCollectors?.cancelAndJoin()
-            controllerCollectors = null
+            if (relayed) {
+                controllerCollectors?.cancelAndJoin()
+                controllerCollectors = null
+            }
             stopPlayerForDisposal()
             stopSystemMediaIntegration()
             subtitlePreferenceAppliedSession = null
             try {
-                disposeController()
+                if (relayed) disposeController()
             } finally {
                 withContext(NonCancellable + Dispatchers.IO) { localDocumentServer?.close() }
                 localDocumentServer = null
@@ -2367,9 +2392,122 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             // An open waiting for this makes its own connection (connectionForAction).
             val newerOpen = openingJob?.isActive == true
             mutableUi.update { it.closed(newerOpen) }
-            if (!newerOpen) connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
+            if (!newerOpen) connectBehindLibrary()
         }
     }
+
+    /**
+     * Connects again once the player is down, unless the connection outlived
+     * it or another is being made. Not part of closing: a download opened next
+     * needs the player free, not the server, which may be out of reach.
+     */
+    private fun connectBehindLibrary() {
+        if (backgroundConnectJob?.isActive == true || quietConnectJob?.isActive == true) return
+        if (controller?.state?.value == SessionState.BROWSING) return
+        val host = mutableUi.value.host.trim()
+        val port = mutableUi.value.port.toIntOrNull() ?: 8590
+        if (host.isEmpty()) return
+        quietConnectJob = viewModelScope.launch(actionErrors) {
+            connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
+        }
+    }
+
+    /**
+     * Plays a finished download. No server is needed: whatever goes on behind
+     * the library, a connect included, is left alone.
+     */
+    fun playDownload(id: String) {
+        val download = mutableUi.value.downloads.find { it.id == id && it.state == DownloadState.DONE } ?: return
+        if (mutableUi.value.busy) return
+        playbackRequests += 1
+        openingJob = viewModelScope.launch(actionErrors) {
+            mutableUi.update {
+                it.copy(
+                    busy = true,
+                    error = null,
+                    playingPath = download.name,
+                    playingDownload = download,
+                    paused = false,
+                    seekPreviewSeconds = null,
+                    seekTargetSeconds = null,
+                )
+            }
+            runPlaybackCatching {
+                playerReady.await()
+                closingJob?.join()
+                startDownload(download)
+            }.onFailure { error ->
+                downloadNotOpened(error)
+            }
+        }
+    }
+
+    /** Back to where it was opened from, with the reason. */
+    private fun downloadNotOpened(error: Throwable) {
+        AppLog.e(TAG, "could not play the download: ${error.message}")
+        activeOrigin = null
+        stopSystemMediaIntegration()
+        mutableUi.update { it.closed(newerOpen = false).copy(error = error.message ?: "The video could not be played.") }
+    }
+
+    /** Loads [download] into the player. The last video goes first: if this one cannot be opened, nothing plays. */
+    private suspend fun startDownload(download: Download) {
+        val file = checkNotNull(download.file)
+        metricsJob?.cancelAndJoin()
+        metricsJob = null
+        stopPlayerForDisposal()
+        withContext(Dispatchers.IO) { localDocumentServer?.close() }
+        localDocumentServer = null
+        localDocumentUri = null
+        val bridge = withContext(Dispatchers.IO) {
+            val uri = if (file.startsWith("content:")) file.toUri() else Uri.fromFile(File(file))
+            try {
+                // Kept at once: whoever cancels this closes it.
+                LocalDocumentHttpServer(getApplication(), uri).also { localDocumentServer = it }
+            } catch (error: Exception) {
+                AppLog.w(TAG, "cannot open '${download.name}': $error")
+                throw IOException("${download.name} cannot be opened. It may have been moved or deleted.", error)
+            }
+        }
+        activeOrigin = PlaybackOrigin.Downloaded(download)
+        streamOpenedWith = null
+        subtitlePreferenceAppliedSession = null
+        warningDismissed = false
+        sessionStartedAt = Instant.now()
+        val key = download.historyKey
+        val duration = download.durationSeconds ?: playbackPositions[key]?.durationSeconds
+        val start = resumeSeconds(key, duration) ?: 0.0
+        val output = downloadOutput(mutableUi.value, download)
+        AppLog.i(TAG, "playing the download '${download.name}' at %.1fs as ${output.describe()}".format(start))
+        takeAudioFocusOrPause()
+        playerEngine.setPanscan(0.0)
+        playerEngine.setPaused(mutableUi.value.paused)
+        playerEngine.loadDirect(bridge.url, start, output)
+        mutableUi.update {
+            it.copy(
+                busy = false,
+                error = null,
+                endpoint = bridge.url,
+                session = null,
+                fileChapters = emptyList(),
+                sessionDescription = "Downloaded · ${download.statusLine()}",
+                localPlayback = false,
+                directLocalFallback = true,
+                seeking = false,
+                seekTargetSeconds = startTarget(start),
+                // The last file's length and position are not this one's.
+                mpvMetrics = playerEngine.snapshot(),
+                tracks = emptyList(),
+                reconnecting = null,
+                performanceWarning = null,
+            )
+        }
+        startMetrics(null)
+    }
+
+    /** How mpv presents [download] on the display as it is now. */
+    private fun downloadOutput(state: RelayUiState, download: Download): VideoOutput =
+        videoOutputFor(displayTarget(state, sourceHdr = download.color?.isHdr == true), download.color)
 
     fun playLocalFallback() {
         val bridge = localDocumentServer ?: return
@@ -2453,16 +2591,16 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             seekJob?.cancelAndJoin()
             seekJob = null
             stopPlayerForDisposal()
+            // A session that cannot be put away is reported by the connect below.
+            runPlaybackCatching { disposeController() }
             stopSystemMediaIntegration()
             withContext(Dispatchers.IO) { localDocumentServer?.close() }
             localDocumentServer = null
             localDocumentUri = null
             val newerOpen = openingJob?.isActive == true
             mutableUi.update { it.copy(error = null).closed(newerOpen) }
-            val host = mutableUi.value.host.trim()
-            val port = mutableUi.value.port.toIntOrNull() ?: 8590
             // Back to the library, which is still in memory: connect behind it.
-            if (!newerOpen) connectInternal(host, port, quiet = true, visible = false, resetPlayback = false)
+            if (!newerOpen) connectBehindLibrary()
         }
     }
 
@@ -2519,6 +2657,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                             if (established) askToPair(value.host, value.port)
                             if (mutableUi.value.playingPath == null) return@collectLatest
                         }
+                        // It plays from this device. The connection is made
+                        // again once it closes (connectBehindLibrary).
+                        if (mutableUi.value.playingDownload != null) return@collectLatest
                         if (maybeAutoResume(failure)) return@collectLatest
                         // An open ends its own loading state. The connection
                         // that failed may not even have been made for it.
@@ -2561,7 +2702,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (reconnectExhausted) return pendingFailure != null
         val state = mutableUi.value
         val origin = activeOrigin ?: return false
-        if (state.directLocalFallback) return false
+        if (state.playsWithoutRelay) return false
         if (!failure.kind.recoverable || state.playingPath == null) return false
         beginAutoResume(origin, failure)
         return true
@@ -2697,7 +2838,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val origin = activeOrigin ?: return false
         val failure = pendingFailure ?: return false
         val state = mutableUi.value
-        if (state.playingPath == null || state.directLocalFallback) return false
+        if (state.playingPath == null || state.playsWithoutRelay) return false
         pendingFailure = null
         reconnectExhausted = false
         AppLog.i(TAG, "reconnecting playback ($trigger)")
@@ -2760,13 +2901,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val endpoint = when (origin) {
             is PlaybackOrigin.ServerFile -> next.preparePlayback(
                 path = origin.path,
-                display = state.display,
-                requestedModel = model,
-                qualityTier = tier,
-                fitMode = state.fitMode,
-                resizeAlgorithm = state.resizeAlgorithm.ifEmpty { null },
-                highBitDepth = downlinkDepth(state),
-                displayTarget = displayTarget(state),
+                settings = upscaleSettings(state.copy(selectedModel = model, qualityTier = tier)),
                 bufferTargetMillis = cacheTargetEstimateMillis(state.cacheMib, connected.capabilities, tier),
             )
             is PlaybackOrigin.LocalDocument -> {
@@ -2789,13 +2924,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     next.prepareLocalPlayback(
                         source = source,
                         originalMediaUrl = bridge.url,
-                        display = state.display,
-                        requestedModel = model,
-                        qualityTier = tier,
-                        fitMode = state.fitMode,
-                        resizeAlgorithm = state.resizeAlgorithm.ifEmpty { null },
-                        highBitDepth = downlinkDepth(state),
-                        displayTarget = displayTarget(state),
+                        settings = upscaleSettings(state.copy(selectedModel = model, qualityTier = tier)),
                         bufferTargetMillis = cacheTargetEstimateMillis(state.cacheMib, connected.capabilities, tier),
                     ).also { pendingSource = null }
                 } finally {
@@ -2804,6 +2933,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+            is PlaybackOrigin.Downloaded -> error("A download plays without a relay session.")
         }
         var finalEndpoint = endpoint
         val timeBase = endpoint.session.timeBase
@@ -2906,7 +3036,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     private fun maybeRestartActiveSession() {
         val origin = activeOrigin ?: return
         val state = mutableUi.value
-        if (state.playingPath == null || state.directLocalFallback || closingJob?.isActive == true) return
+        if (state.playingPath == null || state.playsWithoutRelay || closingJob?.isActive == true) return
         // A reconnect that failed out of sight is left to the next foreground
         // (resumePendingPlayback), which reads the settings chosen by then; a
         // restart now would only fail into an error nobody is looking at.
@@ -2968,7 +3098,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         // surfaces as END_FILE, and that is the reconnect path's business.
         val duration = state.session?.durationSeconds ?: state.mpvMetrics.durationSeconds
         if (duration <= 0 ||
-            state.mpvMetrics.positionSeconds < duration - AUTO_ADVANCE_END_WINDOW_SECONDS
+            state.endPositionSeconds() < duration - AUTO_ADVANCE_END_WINDOW_SECONDS
         ) {
             return
         }
@@ -2977,7 +3107,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             closePlayback()
             return
         }
-        if (state.directLocalFallback) return // the relay server is gone; stay on this file
+        if (!state.canChangeFile) return // the relay server is gone; stay on this file
         playback.fileChangeBegins()
         autoAdvanceJob = viewModelScope.launch(actionErrors) {
             val next = adjacentFile(origin, forward = true) ?: return@launch
@@ -3072,9 +3202,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 playingPath = displayPath,
                 localPlayback = local,
                 directLocalFallback = false,
+                playingDownload = (origin as? PlaybackOrigin.Downloaded)?.download,
                 // The session is the file being left: its chapters, length,
                 // picture and model must not be shown as this file's.
                 session = null,
+                fileChapters = emptyList(),
                 sessionDescription = "",
                 paused = playback.pausedForNextFile(),
                 seeking = false,
@@ -3085,17 +3217,23 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         try {
+            if (origin is PlaybackOrigin.Downloaded) {
+                startDownload(origin.download)
+                return
+            }
             restartPlayback(origin, 0.0, preserveTrackChoices = false)
             mutableUi.update { it.copy(reconnecting = null) }
             persist {
                 when (origin) {
                     is PlaybackOrigin.ServerFile -> preferences.addRecent(progressKey(origin))
                     is PlaybackOrigin.LocalDocument -> preferences.addRecentLocalUri(origin.uriValue)
+                    is PlaybackOrigin.Downloaded -> Unit
                 }
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
+            if (origin is PlaybackOrigin.Downloaded) return downloadNotOpened(error)
             AppLog.e(TAG, "auto-advance failed: ${error.message}")
             mutableUi.update {
                 it.copy(
@@ -3321,13 +3459,18 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
      */
     private fun reloadIfHdrStale() {
         val state = mutableUi.value
-        val session = state.relaySession ?: return
-        if (!session.hdrSource || !appInForeground || !playsUndisturbed(state)) return
+        if (!appInForeground || !playsUndisturbed(state)) return
+        val download = state.playingDownload
+        val session = state.relaySession
+        if (download != null) {
+            val output = downloadOutput(state, download)
+            if (output == playerEngine.requestedOutput() || !mayReloadForHdr()) return
+            reloadDownload(output)
+            return
+        }
+        if (session?.hdrSource != true) return
         val target = displayTarget(state, session.hdrSource)
-        if (!hdrPresentationStale(target, session, playerEngine.requestedOutput())) return
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastHdrReloadAt < HDR_RELOAD_COOLDOWN_MILLIS) return
-        lastHdrReloadAt = now
+        if (!hdrPresentationStale(target, session, playerEngine.requestedOutput()) || !mayReloadForHdr()) return
         val position = state.userPositionSeconds()
         AppLog.i(
             TAG,
@@ -3335,6 +3478,26 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 "${session.downlinkMapping?.transfer ?: "any display"}): reloading at %.1fs".format(position),
         )
         seekTo(position, allowCache = false)
+    }
+
+    private fun mayReloadForHdr(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHdrReloadAt < HDR_RELOAD_COOLDOWN_MILLIS) return false
+        lastHdrReloadAt = now
+        return true
+    }
+
+    /** The download playing, once more from where it is, on another [output]. */
+    private fun reloadDownload(output: VideoOutput) {
+        val bridge = localDocumentServer ?: return
+        val position = mutableUi.value.userPositionSeconds()
+        AppLog.i(TAG, "the download now plays as ${output.describe()}: reloading at %.1fs".format(position))
+        seekJob = viewModelScope.launch(actionErrors) {
+            mutableUi.update { it.copy(seekTargetSeconds = startTarget(position)) }
+            playerEngine.prepareReload()
+            playerEngine.awaitIdle()
+            playerEngine.loadDirect(bridge.url, position, output)
+        }
     }
 
     /**
@@ -3376,11 +3539,127 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             state.powerSave,
         )
 
+    /** What an open asks the server for as things stand. */
+    private fun upscaleSettings(
+        state: RelayUiState,
+        displayTarget: DisplayTarget = displayTarget(state),
+    ) = UpscaleSettings(
+        display = state.display,
+        model = state.selectedModel,
+        qualityTier = state.qualityTier,
+        fitMode = state.fitMode,
+        resizeAlgorithm = state.resizeAlgorithm.ifEmpty { null },
+        highBitDepth = downlinkDepth(state),
+        displayTarget = displayTarget,
+    )
+
+    /** The same for a download. */
+    private fun downloadSettings(state: RelayUiState): UpscaleSettings {
+        val screen = state.downloadScreen(Build.VERSION.SDK_INT)
+        return upscaleSettings(state.copy(display = screen.size), screen.target)
+    }
+
+    /** "Download upscaled": the video at [path] of the server on screen. */
+    fun downloadUpscaled(path: String) {
+        val state = mutableUi.value
+        val capabilities = state.capabilities?.takeIf { it.downloads } ?: return
+        // Where the listing and those capabilities came from, whatever address is typed in by now.
+        val origin = libraryOrigin ?: return
+        val port = origin.substringAfterLast(':').toIntOrNull() ?: return
+        viewModelScope.launch(actionErrors) {
+            val added = runPlaybackCatching {
+                val request = downloadRequest(path, downloadSettings(state), capabilities)
+                val key = serverHistoryKey(state.historyScope, path)
+                withContext(Dispatchers.IO) {
+                    downloads.add(origin.substringBeforeLast(':'), port, path, request, key)
+                }
+            }.getOrElse { error ->
+                AppLog.e(TAG, "could not add a download: ${error.message}")
+                mutableUi.update { it.copy(error = "The download could not be added: ${error.message}") }
+                return@launch
+            }
+            toast(if (added) "Added to Downloads" else "Already in Downloads")
+            resumeDownloads()
+        }
+    }
+
+    fun retryDownload(id: String) {
+        viewModelScope.launch(actionErrors) {
+            withContext(Dispatchers.IO) { downloads.retry(id) }
+            resumeDownloads()
+        }
+    }
+
+    /** Takes a download off this device, or cancels it here and on the server. */
+    fun removeDownload(id: String) {
+        // Telling a server that is out of reach takes a while; the list is quicker.
+        Downloads.scope.launch {
+            if (!downloads.remove(id)) {
+                withContext(Dispatchers.Main) { toast("The file could not be deleted. It is still in its folder.") }
+            }
+        }
+    }
+
+    /** Has whatever is pending go on. Android starts the service only for an app in sight. */
+    private fun resumeDownloads() {
+        if (!appInForeground) return
+        viewModelScope.launch(actionErrors) {
+            downloads.load()
+            // First of all what was cancelled out of the server's reach: it still works on that.
+            Downloads.scope.launch { downloads.releaseJobs() }
+            if (downloads.downloads.value.any { it.isPending }) {
+                downloads.wake()
+                DownloadService.start(getApplication())
+            }
+        }
+    }
+
+    /** From the notification. */
+    fun showDownloads() {
+        viewModelScope.launch(actionErrors) {
+            // The store's own destination comes with them, and would win.
+            ui.first { it.preferencesLoaded }
+            selectDestination(TabletDestination.DOWNLOADS)
+        }
+    }
+
+    /**
+     * Has new downloads saved in the picked folder [tree], or in the app's own
+     * for null. The folders before keep their access: they hold the downloads
+     * made until now.
+     */
+    fun setDownloadsFolder(tree: Uri?) {
+        viewModelScope.launch(actionErrors) {
+            if (tree != null) {
+                val resolver = getApplication<Application>().contentResolver
+                val access = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                runPlaybackCatching {
+                    withContext(Dispatchers.IO) {
+                        resolver.takePersistableUriPermission(tree, access)
+                        DocumentDownloadStorage(resolver, tree).check()
+                    }
+                }.onFailure { error ->
+                    AppLog.w(TAG, "the picked downloads folder cannot be used: ${error.cause ?: error}")
+                    val reason = (error as? DownloadStorageException)?.message ?: "Android gave no access to it."
+                    mutableUi.update { it.copy(error = "That folder cannot be used for downloads. $reason") }
+                    return@launch
+                }
+            }
+            val value = tree?.toString().orEmpty()
+            mutableUi.update { it.copy(downloadsFolder = value) }
+            persist { preferences.setDownloadsFolder(value) }
+        }
+    }
+
+    private fun toast(text: String) = Toast.makeText(getApplication(), text, Toast.LENGTH_SHORT).show()
+
     /** Persists the watch position (throttled); near the end it clears it. */
     private fun maybeSaveProgress(mpv: MpvMetrics) {
         val origin = activeOrigin ?: return
         val state = mutableUi.value
         if (state.playingPath == null || state.seeking || mpv.seeking || playerEngine.isCachedSeekPending()) return
+        // Where it ended is saved, and mpv may never have reported that position.
+        if (state.playerState == MpvPlaybackState.ENDED) return
         if (reconnectJob?.isActive == true || restartJob?.isActive == true) return
         // During a file advance activeOrigin is the next file while mpv still
         // reports the one being left.
@@ -3462,7 +3741,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
             while (true) {
                 val tracks = withContext(Dispatchers.IO) { playerEngine.trackSnapshot() }
                 val metrics = playerEngine.snapshot()
-                val sessionId = mutableUi.value.session?.sessionId
+                val sessionId = mutableUi.value.session?.sessionId ?: mutableUi.value.playingDownload?.id
                 val subtitles = tracks.filter { it.type == MpvTrack.Type.SUBTITLE }
                 if (sessionId != null && sessionId != trackDiagnosticsLoggedSession && tracks.isNotEmpty()) {
                     AppLog.i(
@@ -3499,6 +3778,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     ),
                 )
                 mutableUi.value = mutableUi.value.copy(mpvMetrics = metrics, tracks = tracks)
+                if (value == null) readFileChapters(metrics)
                 releaseSeekTargetIfCaughtUp(metrics)
                 metricsTickCount += 1
                 if (AppLog.active && metricsTickCount % 10 == 0L) {
@@ -3524,14 +3804,23 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 updateMediaSession(metrics)
                 maybeSaveProgress(metrics)
                 restorePausedPosition()
-                if (value != null) {
-                    handleWatchdogs(value.stats.value, metrics)
-                    // Catches a change that came while a load was under way.
-                    reloadIfHdrStale()
-                }
+                if (value != null) handleWatchdogs(value.stats.value, metrics)
+                // Catches a change that came while a load was under way.
+                reloadIfHdrStale()
                 writeDiagnostics(value?.stats?.value ?: TransportStats(), metrics)
                 delay(1_000)
             }
+        }
+    }
+
+    /** The chapters of a file that plays without a session to name them. */
+    private suspend fun readFileChapters(metrics: MpvMetrics) {
+        val state = mutableUi.value
+        if (state.session != null || state.fileChapters.isNotEmpty() || metrics.durationSeconds <= 0) return
+        val chapters = withContext(Dispatchers.IO) { playerEngine.chapterSnapshot() }
+        if (chapters.isEmpty()) return
+        mutableUi.update {
+            it.copy(fileChapters = chapters.map { mark -> ChapterInfo(mark.startSeconds, null, mark.title.ifBlank { null }) })
         }
     }
 
@@ -3714,9 +4003,14 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                 put("build_fingerprint", Build.FINGERPRINT)
                 put("mpv_version", playerVersions["mpv"].orEmpty())
                 put("ffmpeg_version", playerVersions["ffmpeg"].orEmpty())
-                put("server", "${state.host}:${state.port}")
+                put("server", state.playingDownload?.let { "${it.host}:${it.port}" } ?: "${state.host}:${state.port}")
                 put("file", state.playingPath ?: "")
-                put("source", if (state.localPlayback) "local" else "server_file")
+                put(
+                    "source",
+                    if (state.playingDownload != null) "download" else if (state.localPlayback) "local" else "server_file",
+                )
+                // The settings further down are those of now. A download has its own.
+                put("download_request", state.playingDownload?.request ?: JsonNull)
                 put("direct_local_fallback", state.directLocalFallback)
                 put("session_state", state.sessionState.name)
                 put("player_state", state.playerState.name)
@@ -3996,7 +4290,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 }
 
-enum class TabletDestination { SERVER, LOCAL, RECENT, SETTINGS }
+enum class TabletDestination { SERVER, LOCAL, DOWNLOADS, RECENT, SETTINGS }
 
 /** File-picker ordering: alphabetical, or newest first by modification time. */
 enum class LibrarySort { NAME, DATE }
@@ -4007,6 +4301,8 @@ data class RelayUiState(
     /** The size the server makes the video for: the window's, or the last one before Picture-in-Picture. */
     val display: DisplaySize = DisplaySize(2960, 1848),
     val playerWindow: PlayerWindow = PlayerWindow.FULL_SCREEN,
+    /** What [display] is in full screen; null until the Activity has said, which it does before it shows anything. */
+    val fullScreen: DisplaySize? = null,
     val busy: Boolean = false,
     val error: String? = null,
     val pairing: PairingRequest? = null,
@@ -4074,7 +4370,15 @@ data class RelayUiState(
     val localEntries: List<LocalDocumentEntry> = emptyList(),
     val localCanGoUp: Boolean = false,
     val localPlayback: Boolean = false,
+    // mpv plays a whole file from this device: the original after its relay
+    // failed, or playingDownload.
     val directLocalFallback: Boolean = false,
+    val playingDownload: Download? = null,
+    // What mpv found in such a file, when no session names its chapters.
+    val fileChapters: List<ChapterInfo> = emptyList(),
+    val downloads: List<Download> = emptyList(),
+    // The picked folder's Uri; empty for the app's own.
+    val downloadsFolder: String = "",
     val autoPlayNext: Boolean = true,
     val reconnecting: ReconnectStatus? = null,
     // Server loading text while open_session runs (TensorRT engine build).
@@ -4105,6 +4409,25 @@ internal fun RelayUiState.userPositionSeconds(): Double =
     seekTargetSeconds ?: mpvMetrics.positionSeconds
 
 /**
+ * Where a file was that just ended. A relay stream can end anywhere, so there
+ * only mpv's own position tells. A whole file ends right after a seek to its
+ * end, before mpv has reported a position there.
+ */
+internal fun RelayUiState.endPositionSeconds(): Double =
+    if (session == null) userPositionSeconds() else mpvMetrics.positionSeconds
+
+internal val RelayUiState.chapters: List<ChapterInfo>
+    get() = session?.chapters ?: fileChapters
+
+/** Whether no relay stream carries what is played, nor will: there is nothing to reconnect or restart. */
+internal val RelayUiState.playsWithoutRelay: Boolean
+    get() = directLocalFallback || playingDownload != null
+
+/** Whether the player can go on to another file: only the original after a failed relay has nothing to open one with. */
+internal val RelayUiState.canChangeFile: Boolean
+    get() = !directLocalFallback || playingDownload != null
+
+/**
  * The state once the player is down. Taking it down lasts a second or so, and
  * the user can open the next video meanwhile. That one ([newerOpen]) waits for
  * the end of it with its own file and busy flag set, which stay.
@@ -4120,6 +4443,8 @@ internal fun RelayUiState.closed(newerOpen: Boolean): RelayUiState = copy(
     seekTargetSeconds = null,
     localPlayback = false,
     directLocalFallback = false,
+    playingDownload = playingDownload.takeIf { newerOpen },
+    fileChapters = emptyList(),
     reconnecting = null,
     performanceWarning = null,
 )

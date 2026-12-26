@@ -58,7 +58,7 @@ class RelaySessionControllerTest {
         val controller = controller(FakeControl(media.port))
         try {
             controller.connect(display)
-            val endpoint = controller.preparePlayback("show.mkv", display)
+            val endpoint = controller.preparePlayback("show.mkv", UpscaleSettings(display))
             media.send(MediaPacket(payload, epoch = 0))
             // The loopback flushes its write buffer at end of stream.
             media.send(MediaPacket(ByteArray(0), flags = MediaFraming.FLAG_END_OF_STREAM, epoch = 0))
@@ -83,7 +83,7 @@ class RelaySessionControllerTest {
         val controller = controller(FakeControl(media.port, seekReplyDelayMillis = SLOWER_THAN_WINDOW_MILLIS))
         try {
             controller.connect(display)
-            val first = controller.preparePlayback("show.mkv", display)
+            val first = controller.preparePlayback("show.mkv", UpscaleSettings(display))
             val firstPlayer = connect(first)
             controller.startServerPlayback()
             controller.expectPlayerReload()
@@ -111,7 +111,7 @@ class RelaySessionControllerTest {
         try {
             controller.connect(display)
             assertNull(controller.sessionId)
-            controller.preparePlayback("show.mkv", display)
+            controller.preparePlayback("show.mkv", UpscaleSettings(display))
             assertEquals("s1", controller.sessionId)
             // Whoever asks a later connection about this session reads the id
             // from a controller that is already gone.
@@ -129,7 +129,7 @@ class RelaySessionControllerTest {
         val controller = controller(FakeControl(media.port))
         try {
             controller.connect(display)
-            controller.preparePlayback("show.mkv", display)
+            controller.preparePlayback("show.mkv", UpscaleSettings(display))
             val failure = withTimeout(CONNECT_WINDOW_MILLIS + 8_000) {
                 while (controller.failure.value == null) delay(20)
                 controller.failure.value
@@ -149,7 +149,7 @@ class RelaySessionControllerTest {
         val controller = controller(control)
         try {
             controller.connect(display)
-            connect(controller.preparePlayback("show.mkv", display)).use {
+            connect(controller.preparePlayback("show.mkv", UpscaleSettings(display))).use {
                 controller.startServerPlayback(paused = true)
                 assertEquals(listOf("play", "pause"), control.sentTypes("play", "pause"))
                 controller.markRendering()
@@ -185,7 +185,7 @@ class RelaySessionControllerTest {
             refusals.forEach { assertTrue(it, it.startsWith("The video is ")) }
             assertNull(controller.failure.value)
             assertEquals(SessionState.BROWSING, controller.state.value)
-            controller.preparePlayback("show.mkv", display)
+            controller.preparePlayback("show.mkv", UpscaleSettings(display))
             assertEquals(SessionState.BUFFERING, controller.state.value)
         } finally {
             controller.close()
@@ -220,8 +220,8 @@ class RelaySessionControllerTest {
             try {
                 controller.connect(display)
                 val first = controller.preparePlayback(
-                    "show.mkv", display,
-                    highBitDepth = HighBitDepth.HDR, displayTarget = DisplayTarget.SDR,
+                    "show.mkv",
+                    UpscaleSettings(display, highBitDepth = HighBitDepth.HDR, displayTarget = DisplayTarget.SDR),
                 )
                 connect(first).use {
                     controller.startServerPlayback()
@@ -287,8 +287,8 @@ class RelaySessionControllerTest {
             assertNull(controller.displayTarget)
             controller.connect(display)
             val first = controller.preparePlayback(
-                "show.mkv", display,
-                highBitDepth = HighBitDepth.HDR, displayTarget = DisplayTarget.SDR,
+                "show.mkv",
+                UpscaleSettings(display, highBitDepth = HighBitDepth.HDR, displayTarget = DisplayTarget.SDR),
             )
             assertEquals(DisplayTarget.SDR, controller.displayTarget)
             val pq = DisplayTarget("pq", 540.0)
@@ -324,8 +324,7 @@ class RelaySessionControllerTest {
             assertTrue(connected.capabilities.models.first { it.name == "SD_Preset" }.multi)
             val endpoint = controller.preparePlayback(
                 "Films/Big Movie.mkv",
-                display,
-                requestedModel = "SD_Preset",
+                UpscaleSettings(display, model = "SD_Preset"),
             )
             val seeked = connect(endpoint).use {
                 controller.startServerPlayback()
@@ -363,9 +362,7 @@ class RelaySessionControllerTest {
 
             val endpoint = controller.preparePlayback(
                 "Shows/Episode 01.mkv",
-                display,
-                requestedModel = null,
-                fitMode = "cover",
+                UpscaleSettings(display, fitMode = "cover"),
             )
             val open = control.sent("open_session")
             assertEquals("Auto", open["model"]?.jsonPrimitive?.content)

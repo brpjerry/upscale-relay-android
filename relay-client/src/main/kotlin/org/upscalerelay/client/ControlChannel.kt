@@ -33,7 +33,6 @@ import org.upscalerelay.protocol.BufferTarget
 import org.upscalerelay.protocol.Capabilities
 import org.upscalerelay.protocol.DisplaySize
 import org.upscalerelay.protocol.DisplayTarget
-import org.upscalerelay.protocol.HighBitDepth
 import org.upscalerelay.protocol.LibraryPage
 import org.upscalerelay.protocol.ServerStatus
 import org.upscalerelay.protocol.MediaFraming
@@ -207,15 +206,9 @@ internal class ControlChannel(
 
     suspend fun openSession(
         path: String,
-        model: String,
-        display: DisplaySize,
-        qualityTier: String,
-        fitMode: String,
-        resizeAlgorithm: String?,
+        upscale: UpscaleRequest,
         requestMuxedAuxTracks: Boolean,
         requestCachedAttachments: Boolean,
-        highBitDepth: HighBitDepth? = null,
-        displayTarget: DisplayTarget? = null,
         bufferTargetMillis: Long? = null,
         resume: Boolean = false,
     ): JsonObject = request(
@@ -224,15 +217,9 @@ internal class ControlChannel(
         keepalive = true,
         message = serverFileOpenMessage(
             path = path,
-            model = model,
-            display = display,
-            qualityTier = qualityTier,
-            fitMode = fitMode,
-            resizeAlgorithm = resizeAlgorithm,
+            upscale = upscale,
             requestMuxedAuxTracks = requestMuxedAuxTracks,
             requestCachedAttachments = requestCachedAttachments,
-            highBitDepth = highBitDepth,
-            displayTarget = displayTarget,
             bufferTargetMillis = bufferTargetMillis,
             resume = resume,
         ),
@@ -240,13 +227,7 @@ internal class ControlChannel(
 
     suspend fun openUplinkSession(
         video: UplinkVideoInfo,
-        model: String,
-        display: DisplaySize,
-        qualityTier: String,
-        fitMode: String,
-        resizeAlgorithm: String?,
-        highBitDepth: HighBitDepth? = null,
-        displayTarget: DisplayTarget? = null,
+        upscale: UpscaleRequest,
         bufferTargetMillis: Long? = null,
         resume: Boolean = false,
     ): JsonObject = request(
@@ -302,15 +283,7 @@ internal class ControlChannel(
                 video.dolbyVision?.let { put("dolby_vision", it.toJson()) }
                 if (video.hdr10Plus) put("hdr10plus", true)
             })
-            put("model", model)
-            put("quality_tier", qualityTier)
-            put("display", buildJsonObject {
-                put("w", display.width)
-                put("h", display.height)
-            })
-            put("fit_mode", fitMode)
-            if (!resizeAlgorithm.isNullOrBlank()) put("resize_algorithm", resizeAlgorithm)
-            putColorRequest(highBitDepth, displayTarget)
+            putUpscaleRequest(upscale)
             putSessionRequest(bufferTargetMillis, resume)
         },
     )
@@ -510,12 +483,7 @@ internal class ControlChannel(
         client.connectionPool.evictAll()
     }
 
-    private fun httpUrl(path: String): HttpUrl = HttpUrl.Builder()
-        .scheme("http")
-        .host(host)
-        .port(port)
-        .addPathSegment(path)
-        .build()
+    private fun httpUrl(path: String): HttpUrl = serverUrl(host, port, path)
 
     private fun controlUrl(): HttpUrl = httpUrl("control")
 
@@ -615,6 +583,13 @@ internal class ControlChannel(
     }
 }
 
+internal fun serverUrl(host: String, port: Int, vararg path: String): HttpUrl = HttpUrl.Builder()
+    .scheme("http")
+    .host(host)
+    .port(port)
+    .apply { path.forEach(::addPathSegment) }
+    .build()
+
 private const val KEEPALIVE_POLL_MILLIS = 2_000L
 private const val RESUME_REPLY_TIMEOUT_MILLIS = 30_000L
 
@@ -651,15 +626,9 @@ class RelayHttpStatusException(what: String, val status: Int) : IOException("$wh
 
 internal fun serverFileOpenMessage(
     path: String,
-    model: String,
-    display: DisplaySize,
-    qualityTier: String,
-    fitMode: String,
-    resizeAlgorithm: String?,
+    upscale: UpscaleRequest,
     requestMuxedAuxTracks: Boolean,
     requestCachedAttachments: Boolean,
-    highBitDepth: HighBitDepth? = null,
-    displayTarget: DisplayTarget? = null,
     bufferTargetMillis: Long? = null,
     resume: Boolean = false,
 ): JsonObject = buildJsonObject {
@@ -672,19 +641,11 @@ internal fun serverFileOpenMessage(
         put("path", path)
     })
     put("file", buildJsonObject { put("name", path) })
-    put("model", model)
-    put("quality_tier", qualityTier)
-    put("display", buildJsonObject {
-        put("w", display.width)
-        put("h", display.height)
-    })
-    put("fit_mode", fitMode)
-    if (!resizeAlgorithm.isNullOrBlank()) put("resize_algorithm", resizeAlgorithm)
+    putUpscaleRequest(upscale)
     if (requestMuxedAuxTracks) {
         put("aux_tracks", "muxed")
         put("aux_attachments", if (requestCachedAttachments) "cached" else "embedded")
     }
-    putColorRequest(highBitDepth, displayTarget)
     putSessionRequest(bufferTargetMillis, resume)
 }
 
@@ -696,15 +657,4 @@ internal fun serverFileOpenMessage(
 private fun JsonObjectBuilder.putSessionRequest(bufferTargetMillis: Long?, resume: Boolean) {
     BufferTarget.normalize(bufferTargetMillis)?.let { put("buffer_target_ms", it) }
     if (resume) put("resume", true)
-}
-
-/**
- * open_session's deep-colour request (§3.5) and display (§3.6). The server
- * maps only for a session that also asked for deep colour, so a display is
- * never sent alone. The caller has checked what the server advertises.
- */
-private fun JsonObjectBuilder.putColorRequest(highBitDepth: HighBitDepth?, displayTarget: DisplayTarget?) {
-    if (highBitDepth == null) return
-    put("high_bit_depth", highBitDepth.wire)
-    displayTarget?.let { put("display_target", it.toJson()) }
 }

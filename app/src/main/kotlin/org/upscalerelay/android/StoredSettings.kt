@@ -47,4 +47,5 @@ internal fun RelayUiState.withSettings(value: AppPreferences): RelayUiState = co
     fileLoggingEnabled = value.fileLoggingEnabled,
     playbackHistoryLimit = value.playbackHistoryLimit,
     skipSeconds = value.skipSeconds,
+    downloadsFolder = value.downloadsFolder,
 )

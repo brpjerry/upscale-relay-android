@@ -151,7 +151,7 @@ class PairingTest {
         val local = controller(credential)
         try {
             library.connect(DisplaySize(1920, 1080))
-            val fromServer = library.preparePlayback("Shows/Episode 01.mkv", DisplaySize(1920, 1080), requestedModel = null)
+            val fromServer = library.preparePlayback("Shows/Episode 01.mkv", UpscaleSettings(DisplaySize(1920, 1080)))
             assertTrue(fromServer.originalMediaUrl!!.startsWith("http://127.0.0.1:$port/media/"))
             assertEquals(credential, fromServer.originalMediaCredential)
 
@@ -159,8 +159,7 @@ class PairingTest {
             val fromDevice = local.prepareLocalPlayback(
                 source = LocalSource,
                 originalMediaUrl = "http://127.0.0.1:9/document",
-                display = DisplaySize(1920, 1080),
-                requestedModel = null,
+                settings = UpscaleSettings(DisplaySize(1920, 1080)),
             )
             assertEquals("http://127.0.0.1:9/document", fromDevice.originalMediaUrl)
             assertNull(fromDevice.originalMediaCredential)

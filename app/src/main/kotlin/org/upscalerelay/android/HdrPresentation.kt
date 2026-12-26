@@ -3,6 +3,7 @@ package org.upscalerelay.android
 import org.upscalerelay.player.mpv.VideoOutput
 import org.upscalerelay.protocol.DisplayTarget
 import org.upscalerelay.protocol.SessionInfo
+import org.upscalerelay.protocol.VideoColor
 import kotlin.math.roundToInt
 
 /*
@@ -66,7 +67,11 @@ internal fun displayTargetFor(
  * tone-maps whatever it finds.
  */
 internal fun videoOutputFor(target: DisplayTarget, epoch: SessionInfo): VideoOutput =
-    if (target.transfer == "pq" && epoch.downlinkColor?.isHdr == true) {
+    videoOutputFor(target, epoch.downlinkColor)
+
+/** The same for a picture coded in [color], which a finished download has once and for all. */
+internal fun videoOutputFor(target: DisplayTarget, color: VideoColor?): VideoOutput =
+    if (target.transfer == "pq" && color?.isHdr == true) {
         VideoOutput.Pq(target.peakNits)
     } else {
         VideoOutput.Sdr

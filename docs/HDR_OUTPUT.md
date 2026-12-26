@@ -495,7 +495,8 @@ the PQ layer still played with no drops and in sync, and it looked fine
 - **Not built:**
   - static HDR metadata on the relay's layer (NDK only);
   - HDR for the original file playing directly (`loadDirect`), which stays
-    tone-mapped;
+    tone-mapped (a download is played as HDR, by the colour its server
+    reported);
   - a reload when mpv finds PQ in a stream whose colour the server did not
     report (the desktop does this);
   - a subtitle peak for platforms that dim SDR layers under HDR (a real

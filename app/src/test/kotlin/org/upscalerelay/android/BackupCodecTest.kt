@@ -64,6 +64,15 @@ class BackupCodecTest {
         assertEquals(populated, roundTrip(populated))
     }
 
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `the downloads folder stays this device's own`() {
+        val folder = "content://provider/tree/primary%3AUpscaled"
+        val backup = BackupCodec.encode(AppPreferences(downloadsFolder = folder), "1.6.0", Instant.EPOCH)
+        assertFalse("another device has no access to it", folder in backup)
+        assertEquals("other", BackupCodec.decode(backup, AppPreferences(downloadsFolder = "other")).downloadsFolder)
+    }
+
     @Test
     fun `history and recents from before server scoping are not imported`() {
         val legacy = BackupCodec.encode(

@@ -105,7 +105,7 @@ class AuditUiDeviceTest {
     @Test
     fun watchedStateBelongsToTheServerItWasWatchedOn() {
         val library = mapOf("" to listOf(FakeEntry("show.mkv")))
-        // Long press toggles, so start (and leave) both entries unwatched.
+        // The menu's entry toggles, so start (and leave) both entries unwatched.
         val entries = listOf("id:alpha", "id:bravo").map { serverHistoryKey(it, "show.mkv") }
         fun forget() = runBlocking { entries.forEach { preferences.clearPlaybackPosition(it) } }
         forget()
@@ -116,6 +116,12 @@ class AuditUiDeviceTest {
                     onModel { it.selectDestination(TabletDestination.SERVER) }
                     connectTo(alpha)
                     compose.onAllNodesWithText("show.mkv").onFirst().performTouchInput { longClick() }
+                    awaitText("Mark watched")
+                    assertTrue(
+                        "this server makes no downloads",
+                        compose.onAllNodes(hasText("Download upscaled")).fetchSemanticsNodes().isEmpty(),
+                    )
+                    compose.onNodeWithText("Mark watched").performClick()
                     awaitText("100% watched", substring = true)
 
                     connectTo(bravo)

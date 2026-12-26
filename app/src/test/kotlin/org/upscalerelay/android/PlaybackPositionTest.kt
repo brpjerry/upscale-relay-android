@@ -29,4 +29,11 @@ class PlaybackPositionTest {
         // A stream starts on the keyframe before its target.
         assertEquals(685.0, state(position = 679.0, seekTarget = 685.0).userPositionSeconds(), 0.0)
     }
+
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `a whole file dragged to its end counts as ended there, before mpv reports it`() {
+        assertEquals(1_430.0, state(position = 300.0, seekTarget = 1_430.0).endPositionSeconds(), 0.0)
+        assertEquals("one that broke off did not", 300.0, state(position = 300.0).endPositionSeconds(), 0.0)
+    }
 }
