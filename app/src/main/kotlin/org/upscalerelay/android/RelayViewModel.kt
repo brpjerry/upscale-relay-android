@@ -3605,11 +3605,11 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         if (!appInForeground) return
         viewModelScope.launch(actionErrors) {
             downloads.load()
+            // First of all what was cancelled out of the server's reach: it still works on that.
+            Downloads.scope.launch { downloads.releaseJobs() }
             if (downloads.downloads.value.any { it.isPending }) {
                 downloads.wake()
                 DownloadService.start(getApplication())
-            } else {
-                Downloads.scope.launch { downloads.releaseJobs() }
             }
         }
     }
@@ -3658,6 +3658,8 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val origin = activeOrigin ?: return
         val state = mutableUi.value
         if (state.playingPath == null || state.seeking || mpv.seeking || playerEngine.isCachedSeekPending()) return
+        // Where it ended is saved, and mpv may never have reported that position.
+        if (state.playerState == MpvPlaybackState.ENDED) return
         if (reconnectJob?.isActive == true || restartJob?.isActive == true) return
         // During a file advance activeOrigin is the next file while mpv still
         // reports the one being left.
