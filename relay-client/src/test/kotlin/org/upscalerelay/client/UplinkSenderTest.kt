@@ -10,6 +10,7 @@ import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import java.util.Collections
 import kotlin.concurrent.thread
 
@@ -202,6 +203,7 @@ class UplinkSenderTest {
             }
         }
         val taken = AtomicLong()
+        val failure = AtomicReference<Throwable>()
         val source = object : FakeSource() {
             override fun openPacketReader(fromPts: Long?) = object : UplinkPacketReader {
                 override fun read(): UplinkAccessUnit {
@@ -213,17 +215,24 @@ class UplinkSenderTest {
         }
         val sender = UplinkSender.connect(
             "127.0.0.1", server.localPort, "0123456789abcdef0123456789abcdef01", source,
-        ) { throw AssertionError(it) }
+        ) { failure.set(it) }
         try {
             sender.startEpoch(0)
             // Full once nothing more has been taken for half a second.
-            var before: Long
-            do {
-                before = taken.get()
-                Thread.sleep(500)
-            } while (before == 0L || taken.get() != before)
+            var before = 0L
+            var lastChange = System.nanoTime()
+            waitFor {
+                failure.get()?.let { throw AssertionError(it) }
+                val current = taken.get()
+                if (current != before) {
+                    before = current
+                    lastChange = System.nanoTime()
+                }
+                before > 0L && System.nanoTime() - lastChange >= TimeUnit.MILLISECONDS.toNanos(500)
+            }
             // 2 MB is 4.6 s on a 3.5 Mbps uplink. The kernel may keep up to
             // twice the size asked for, and the sender a batch of its own.
+            // (A host whose net.core.wmem_max is small passes at any size.)
             assertTrue("$before bytes wait in front of a seek", before < 2L * 1024 * 1024)
         } finally {
             sender.close()
