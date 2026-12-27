@@ -17,7 +17,7 @@ internal fun requiredRelayHost(): String {
 }
 
 /**
- * The quality level a device test plays, `-e auditTier <level>`, or [default].
+ * The quality level a device test requests, `-e auditTier <level>`, or [default].
  * The server lists every level, also those it cannot make: one without a GPU
  * makes lossless-hevc only.
  */
@@ -37,7 +37,6 @@ internal fun requiredRelayTiers(): Pair<String, String> {
     return first!! to second!!
 }
 
-/** The app would keep its earlier choice for a level it does not know, and the test pass with that. */
 private fun tierArgument(name: String): String? = argument(name)?.also {
     require(it in KNOWN_TIERS) { "-e $name $it: not one of $KNOWN_TIERS" }
 }
