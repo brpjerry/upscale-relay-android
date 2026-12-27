@@ -782,15 +782,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         reloadIfHdrStale()
     }
 
+    /** [value] is one the server offers; connecting to another server checks it against that one's list. */
     fun setQualityTier(value: String) {
-        // With no server yet, connecting checks the choice against what it offers.
-        val offered = mutableUi.value.capabilities?.androidQualities
-        if (offered == null || offered.any { it.id == value }) {
-            val changed = mutableUi.value.qualityTier != value
-            mutableUi.value = mutableUi.value.copy(qualityTier = value)
-            persist { preferences.setQualityTier(value) }
-            if (changed) applyStreamSettings()
-        }
+        val changed = mutableUi.value.qualityTier != value
+        mutableUi.value = mutableUi.value.copy(qualityTier = value)
+        persist { preferences.setQualityTier(value) }
+        if (changed) applyStreamSettings()
     }
 
     fun setFitMode(value: String) {
