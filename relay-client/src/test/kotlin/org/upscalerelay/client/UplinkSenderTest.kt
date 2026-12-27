@@ -9,6 +9,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.Collections
 import kotlin.concurrent.thread
 
@@ -185,12 +186,61 @@ class UplinkSenderTest {
         assertEquals(MediaFraming.NO_TIMESTAMP, packets[2].dts)
     }
 
+    // Bugs caught: 0, False positives: 0
+    @Test fun `a stalled link holds little video that a seek would have to wait behind`() {
+        // Set before the bind, so the accepted socket takes in next to nothing.
+        val server = ServerSocket().apply {
+            receiveBufferSize = 64 * 1024
+            bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))
+        }
+        val finished = CountDownLatch(1)
+        val worker = thread(isDaemon = true) {
+            server.accept().use { socket ->
+                socket.getInputStream().readNBytes(MediaFraming.HANDSHAKE_LENGTH)
+                socket.getOutputStream().write(0)
+                finished.await(10, TimeUnit.SECONDS)
+            }
+        }
+        val taken = AtomicLong()
+        val source = object : FakeSource() {
+            override fun openPacketReader(fromPts: Long?) = object : UplinkPacketReader {
+                override fun read(): UplinkAccessUnit {
+                    taken.addAndGet(ACCESS_UNIT_BYTES.toLong())
+                    return UplinkAccessUnit(ByteArray(ACCESS_UNIT_BYTES), 0, keyframe = false)
+                }
+                override fun close() = Unit
+            }
+        }
+        val sender = UplinkSender.connect(
+            "127.0.0.1", server.localPort, "0123456789abcdef0123456789abcdef01", source,
+        ) { throw AssertionError(it) }
+        try {
+            sender.startEpoch(0)
+            // Full once nothing more has been taken for half a second.
+            var before: Long
+            do {
+                before = taken.get()
+                Thread.sleep(500)
+            } while (before == 0L || taken.get() != before)
+            // 2 MB is 4.6 s on a 3.5 Mbps uplink. The kernel may keep up to
+            // twice the size asked for, and the sender a batch of its own.
+            assertTrue("$before bytes wait in front of a seek", before < 2L * 1024 * 1024)
+        } finally {
+            sender.close()
+            finished.countDown()
+            server.close()
+            worker.join(1_000)
+        }
+    }
+
     private fun waitFor(condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
         while (!condition() && System.nanoTime() < deadline) Thread.sleep(10)
         assertTrue(condition())
     }
 }
+
+private const val ACCESS_UNIT_BYTES = 32 * 1024
 
 private open class FakeSource : UplinkMediaSource {
     override val videoInfo = UplinkVideoInfo(
