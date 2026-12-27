@@ -1168,10 +1168,6 @@ class RelaySessionController internal constructor(
         )
         private val SERVER_PLAYBACK_STATES = setOf("open", "playing", "paused")
         const val MEDIA_QUEUE_BYTES = 256L * 1024 * 1024
-        val ANDROID_HEVC_TIERS = setOf(
-            "lossless-hevc", "hevc-qp2", "hevc-qp4", "hevc-qp6",
-            "hevc-qp10", "hevc-qp14", "hevc-qp18",
-        )
         val FIT_MODES = setOf("fit", "cover")
         const val LIBRARY_PAGE_SIZE = 100
     }

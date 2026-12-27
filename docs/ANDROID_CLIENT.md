@@ -37,8 +37,8 @@ hardware decode, and crash-free Android lifecycle handling.
   PTS, sync flags, codec initialization data, and previous-sync seeking.
 - Protocol v1 and the existing Python server remain unchanged unless device
   testing proves an additive protocol field is necessary.
-- Android supports the hardware-decoded HEVC choices only: true-lossless HEVC
-  and the six advertised lossy bandwidth classes. `lossless-ffv1` is intentionally
+- Android supports the HEVC choices the server marks as Android-supported,
+  including true lossless and the lossy bandwidth ladder. `lossless-ffv1` is intentionally
   unsupported because Android has no FFV1 hardware decoder; sustained software
   decode would waste battery and increase thermal load. This does not remove
   FFV1 from the server, protocol, or desktop client.

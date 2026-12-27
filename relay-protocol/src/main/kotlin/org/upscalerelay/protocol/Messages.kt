@@ -113,6 +113,14 @@ data class Capabilities(
     /** The server renders library videos to files this client can fetch (POST /downloads). */
     val downloads: Boolean = false,
 ) {
+    /**
+     * The qualities this app can play. The server decides which they are
+     * (PROTOCOL.md §2), so one it gains later needs no new app; the app's
+     * part is that it plays HEVC only.
+     */
+    val androidQualities: List<QualityOption>
+        get() = qualityOptions.filter { it.androidSupported && it.codec == "hevc" }
+
     val phaseOneModel: String
         get() = models.firstOrNull { it.auto }?.name
             ?: models.firstOrNull { it.name != "passthrough" && !it.multi }?.name

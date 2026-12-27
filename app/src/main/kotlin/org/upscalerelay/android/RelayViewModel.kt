@@ -782,13 +782,12 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         reloadIfHdrStale()
     }
 
+    /** [value] is one the server offers; connecting to another server checks it against that one's list. */
     fun setQualityTier(value: String) {
-        if (value in RelaySessionController.ANDROID_HEVC_TIERS) {
-            val changed = mutableUi.value.qualityTier != value
-            mutableUi.value = mutableUi.value.copy(qualityTier = value)
-            persist { preferences.setQualityTier(value) }
-            if (changed) applyStreamSettings()
-        }
+        val changed = mutableUi.value.qualityTier != value
+        mutableUi.value = mutableUi.value.copy(qualityTier = value)
+        persist { preferences.setQualityTier(value) }
+        if (changed) applyStreamSettings()
     }
 
     fun setFitMode(value: String) {
@@ -1471,8 +1470,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     val selectedModel = mutableUi.value.selectedModel.takeIf { selected ->
                         connected.capabilities.models.any { it.name == selected }
                     } ?: connected.capabilities.phaseOneModel
-                    val androidQualities = connected.capabilities.qualityOptions
-                        .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
+                    val androidQualities = connected.capabilities.androidQualities
                     val selectedQuality = mutableUi.value.qualityTier.takeIf { selected ->
                         androidQualities.any { it.id == selected }
                     } ?: androidQualities.firstOrNull()?.id ?: "lossless-hevc"
@@ -2886,8 +2884,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val model = state.selectedModel.takeIf { selected ->
             connected.capabilities.models.any { it.name == selected }
         } ?: connected.capabilities.phaseOneModel
-        val androidQualities = connected.capabilities.qualityOptions
-            .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
+        val androidQualities = connected.capabilities.androidQualities
         val tier = state.qualityTier.takeIf { selected ->
             androidQualities.any { it.id == selected }
         } ?: androidQualities.firstOrNull()?.id ?: "lossless-hevc"

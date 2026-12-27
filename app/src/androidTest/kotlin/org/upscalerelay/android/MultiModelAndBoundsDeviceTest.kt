@@ -109,6 +109,7 @@ class MultiModelAndBoundsDeviceTest {
             awaitPlaying(model, "the quality restart on 4K") {
                 it.session?.sessionId != beforeQuality && it.reconnecting == null
             }
+            assertEquals(restartTier, model.ui.value.qualityTier)
             assertBoundsSkipped(model, preset)
 
             // 3. Switching explicitly to passthrough restarts and drops the "(above max resolution)" tag.
