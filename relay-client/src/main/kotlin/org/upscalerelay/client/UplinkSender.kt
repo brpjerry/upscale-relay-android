@@ -140,6 +140,14 @@ internal class UplinkSender private constructor(
         private const val MAX_BATCH_BYTES = 1024 * 1024
         private const val OUTPUT_BUFFER_BYTES = 256 * 1024
 
+        /**
+         * What the socket holds must still cross the network after a seek,
+         * before the new epoch's first packet: 4 MB took about 8 s on a
+         * 3.5 Mbps uplink. This much still carries 50 Mbps over a 60 ms round
+         * trip.
+         */
+        private const val SEND_BUFFER_BYTES = 512 * 1024
+
         fun connect(
             host: String,
             port: Int,
@@ -149,7 +157,7 @@ internal class UplinkSender private constructor(
         ): UplinkSender {
             val socket = Socket()
             try {
-                socket.sendBufferSize = 4 * 1024 * 1024
+                socket.sendBufferSize = SEND_BUFFER_BYTES
                 socket.tcpNoDelay = true
                 socket.connect(InetSocketAddress(host, port), 30_000)
                 socket.soTimeout = 30_000
