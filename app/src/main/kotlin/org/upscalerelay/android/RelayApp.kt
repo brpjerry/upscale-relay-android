@@ -1228,8 +1228,7 @@ private fun SettingsDestination(viewModel: RelayViewModel, state: RelayUiState) 
                         Text("Change", color = MaterialTheme.colorScheme.primary)
                     }
                     Text("Quality", style = MaterialTheme.typography.labelLarge)
-                    state.capabilities?.qualityOptions.orEmpty()
-                        .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
+                    state.capabilities?.androidQualities.orEmpty()
                         .forEach { option ->
                             RadioSetting(option.label, state.qualityTier == option.id) {
                                 viewModel.setQualityTier(option.id)
@@ -2745,8 +2744,7 @@ private fun PlaybackSettingsSheet(viewModel: RelayViewModel, state: RelayUiState
             Spacer(Modifier.height(16.dp))
             if (!state.directLocalFallback) {
                 Text("Quality", style = MaterialTheme.typography.titleMedium)
-                state.capabilities?.qualityOptions.orEmpty()
-                    .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
+                state.capabilities?.androidQualities.orEmpty()
                     .forEach { option ->
                         RadioSetting(option.label, state.qualityTier == option.id) {
                             viewModel.setQualityTier(option.id)

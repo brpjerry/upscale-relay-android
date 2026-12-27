@@ -783,7 +783,9 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setQualityTier(value: String) {
-        if (value in RelaySessionController.ANDROID_HEVC_TIERS) {
+        // With no server yet, connecting checks the choice against what it offers.
+        val offered = mutableUi.value.capabilities?.androidQualities
+        if (offered == null || offered.any { it.id == value }) {
             val changed = mutableUi.value.qualityTier != value
             mutableUi.value = mutableUi.value.copy(qualityTier = value)
             persist { preferences.setQualityTier(value) }
@@ -1471,8 +1473,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
                     val selectedModel = mutableUi.value.selectedModel.takeIf { selected ->
                         connected.capabilities.models.any { it.name == selected }
                     } ?: connected.capabilities.phaseOneModel
-                    val androidQualities = connected.capabilities.qualityOptions
-                        .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
+                    val androidQualities = connected.capabilities.androidQualities
                     val selectedQuality = mutableUi.value.qualityTier.takeIf { selected ->
                         androidQualities.any { it.id == selected }
                     } ?: androidQualities.firstOrNull()?.id ?: "lossless-hevc"
@@ -2886,8 +2887,7 @@ class RelayViewModel(application: Application) : AndroidViewModel(application) {
         val model = state.selectedModel.takeIf { selected ->
             connected.capabilities.models.any { it.name == selected }
         } ?: connected.capabilities.phaseOneModel
-        val androidQualities = connected.capabilities.qualityOptions
-            .filter { it.androidSupported && it.id in RelaySessionController.ANDROID_HEVC_TIERS }
+        val androidQualities = connected.capabilities.androidQualities
         val tier = state.qualityTier.takeIf { selected ->
             androidQualities.any { it.id == selected }
         } ?: androidQualities.firstOrNull()?.id ?: "lossless-hevc"

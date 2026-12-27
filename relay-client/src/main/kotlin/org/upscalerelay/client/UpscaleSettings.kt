@@ -38,10 +38,10 @@ internal data class UpscaleRequest(
     companion object {
         /** Throws [IllegalArgumentException] for a setting that this app or [caps] does not have. */
         fun of(settings: UpscaleSettings, caps: Capabilities): UpscaleRequest = with(settings) {
-            require(qualityTier in RelaySessionController.ANDROID_HEVC_TIERS) {
+            require(qualityTier in caps.qualityTiers) { "server does not support tier '$qualityTier'" }
+            require(caps.androidQualities.any { it.id == qualityTier }) {
                 "Android does not support tier '$qualityTier'"
             }
-            require(qualityTier in caps.qualityTiers) { "server does not support tier '$qualityTier'" }
             require(fitMode in RelaySessionController.FIT_MODES) { "unknown fit mode '$fitMode'" }
             require(resizeAlgorithm == null || resizeAlgorithm in caps.resizeAlgorithms) {
                 "server does not support resize algorithm '$resizeAlgorithm'"

@@ -61,5 +61,27 @@ class DownloadRequestTest {
         }
     }
 
+    // Bugs caught: 0, False positives: 0
+    @Test
+    fun `the server says which qualities Android plays, so a new one needs no new app`() {
+        val caps = Capabilities.fromJson(
+            json(
+                """{"protocol_version":1,"server_name":"s","models":[{"name":"Anime"}],
+                "quality_tiers":["hevc-new","hevc-desktop","ffv1-new"],"quality_options":[
+                {"id":"hevc-new","label":"New","codec":"hevc","android_supported":true},
+                {"id":"hevc-desktop","label":"Desktop","codec":"hevc","android_supported":false},
+                {"id":"ffv1-new","label":"FFV1","codec":"ffv1","android_supported":true}]}""",
+            ),
+        )
+        assertEquals(listOf("hevc-new"), caps.androidQualities.map { it.id })
+        val offered = settings.copy(resizeAlgorithm = null)
+        assertEquals("hevc-new", UpscaleRequest.of(offered.copy(qualityTier = "hevc-new"), caps).qualityTier)
+        for (tier in listOf("hevc-desktop", "ffv1-new", "hevc-qp4")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                UpscaleRequest.of(offered.copy(qualityTier = tier), caps)
+            }
+        }
+    }
+
     private fun json(text: String): JsonObject = Json.parseToJsonElement(text).jsonObject
 }

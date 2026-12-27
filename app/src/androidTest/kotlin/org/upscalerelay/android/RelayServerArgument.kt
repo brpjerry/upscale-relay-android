@@ -2,7 +2,6 @@ package org.upscalerelay.android
 
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assume.assumeTrue
-import org.upscalerelay.client.RelaySessionController
 
 /**
  * The relay a device test runs against, `-e auditHost <address>`. There is no
@@ -40,10 +39,14 @@ internal fun requiredRelayTiers(): Pair<String, String> {
 
 /** The app would keep its earlier choice for a level it does not know, and the test pass with that. */
 private fun tierArgument(name: String): String? = argument(name)?.also {
-    require(it in RelaySessionController.ANDROID_HEVC_TIERS) {
-        "-e $name $it: the app plays ${RelaySessionController.ANDROID_HEVC_TIERS}"
-    }
+    require(it in KNOWN_TIERS) { "-e $name $it: not one of $KNOWN_TIERS" }
 }
+
+/** The app takes its levels from the server, too late to catch a mistyped argument here. */
+private val KNOWN_TIERS = setOf(
+    "lossless-hevc", "hevc-qp2", "hevc-qp4", "hevc-qp6",
+    "hevc-qp10", "hevc-qp14", "hevc-qp18", "hevc-qp26",
+)
 
 private fun argument(name: String): String? =
     InstrumentationRegistry.getArguments().getString(name)?.takeIf(String::isNotBlank)
