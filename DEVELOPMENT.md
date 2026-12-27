@@ -97,11 +97,13 @@ adb shell "am instrument -w -e class org.upscalerelay.android.AuditPlaybackDevic
 
 A test that needs a real relay takes it as `-e auditHost <address>`, and
 `-e auditPort` when it is not 8590. There is no default: without an address
-the test is skipped. `-e auditTier <level>` names the quality level it plays
+the test is skipped. `-e auditTier <level>` requests a quality level
 (when absent `hevc-qp18`, or `hevc-qp4` for HDR; the model test in
-`SettingsRestartDeviceTest` keeps the app's own). The server lists every
-level, also those it cannot make. A test that changes the quality needs a
-second one, `-e otherTier <level>`, and is skipped without both.
+`SettingsRestartDeviceTest` keeps the app's own). An older server may lack
+that level and the app can silently select another. When verifying a new
+level, check `tier=` in the session-open log. The server also lists levels
+it cannot make. A test that changes the quality needs a second one,
+`-e otherTier <level>`, and is skipped without both.
 
 A server without a GPU is enough for most of them, on `passthrough`. From a
 checkout of the server repo:
